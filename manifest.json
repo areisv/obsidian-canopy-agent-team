@@ -1,7 +1,7 @@
 {
   "id": "canopy-agent-team",
   "name": "Canopy Agent Team",
-  "version": "0.15.0",
+  "version": "0.15.1",
   "minAppVersion": "1.5.0",
   "description": "Watch your AI agent team work in real time: Claude Code, subagents and Codex sit at desks with balloons showing what they are doing. Reads transcripts only, no hooks needed. Add, edit and delete your custom subagents from the same panel.",
   "author": "Seksit W.",

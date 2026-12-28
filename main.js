@@ -519,7 +519,8 @@ class Tracker {
     for (const l of lines) {
       if (!l || l.length < 2) continue;
       let j; try { j = JSON.parse(l); } catch (e) { continue; }
-      if (rec.kind === 'codex') this.onCodex(rec, j); else this.onClaude(rec, j);
+      if (rec.kind === 'codex') this.onCodex(rec, j);
+      else { this.onClaude(rec, j); if (l.indexOf('<task-notification>') >= 0) this.onTaskNote(rec, j, l); }
     }
   }
 
@@ -602,7 +603,7 @@ class Tracker {
           const act = describeTool(b.name, b.input, hide);
           a.pending.set(b.id, act);
           // fork subagent: บรรทัดแรก ๆ ของ transcript เป็นสำเนาคำสั่ง Agent ของตัวหลักที่สร้าง fork นี้ (run_in_background) ⇒ ไม่ใช่งานเบื้องหลังของตัวเอง
-          if (b.input && b.input.run_in_background === true && !(rec.meta && rec.meta.toolUseId === b.id)) a.bg = (a.bg || 0) + 1;
+          if (b.input && b.input.run_in_background === true && !(rec.meta && rec.meta.toolUseId === b.id)) this.addBg(a, b, ts);
           if (act.raw && /\bcodex(\.exe|\.cmd)?\s+(exec|e)\b/i.test(act.raw)) a.codexAt = Date.now();
           this.setAction(a, act.wait ? 'waiting' : 'working', act, ts, rec);
           sawTool = true;
@@ -614,15 +615,17 @@ class Tracker {
       }
       if (m.stop_reason === 'end_turn' && !sawTool) {
         a.pending.clear();
-        if (a.kind === 'sub' && a.bg > 0) this.setAction(a, 'waiting', { icon: 'hourglass', text: `Waiting on ${a.bg} background job${a.bg > 1 ? 's' : ''}` }, ts, rec);
+        const nbg = this.bgCount(a);
+        if (a.kind === 'sub' && nbg > 0) this.setAction(a, 'waiting', { icon: 'hourglass', text: `Waiting on ${nbg} background job${nbg > 1 ? 's' : ''}` }, ts, rec);
         else if (a.kind === 'sub') this.finish(a, ts);
+        else if (nbg > 0) this.setAction(a, 'waiting', { icon: 'hourglass', text: `Answered, ${nbg} background job${nbg > 1 ? 's' : ''} running` }, ts, rec);
         else this.setAction(a, 'waiting', { icon: 'message-square', text: 'Answered, waiting for you' }, ts, rec);
       }
     } else if (j.type === 'user') {
       const c = m.content;
       const txt = typeof c === 'string' ? c : (Array.isArray(c) ? c.filter((b) => b && b.type === 'text').map((b) => b.text || '').join(' ') : '');
       if (/^\s*\[SYSTEM NOTIFICATION|<task-notification>/.test(txt)) {
-        a.bg = Math.max(0, (a.bg || 0) - 1);
+        // นับงานเบื้องหลังที่จบแล้วที่ onTaskNote (จับคู่ด้วย tool-use-id) ไม่ลบเลขที่นี่
         if (a.status === 'done' && !rec.historic) { a.status = 'thinking'; a.doneAt = 0; }
         this.setAction(a, 'thinking', { icon: 'bell', text: 'Background job done, reading result' }, ts, rec);
         return;
@@ -646,6 +649,40 @@ class Tracker {
       } else if (typeof c === 'string' && !j.isMeta && !/^<(command|local-command|system)/.test(c)) {
         this.setAction(a, 'thinking', { icon: 'sparkles', text: a.kind === 'sub' ? 'Got the task, planning' : 'New task received' }, ts, rec); if (a.kind === 'main' && !rec.historic) this.newTask(a);
       }
+    }
+  }
+
+  // งานเบื้องหลัง (run_in_background): จำ tool_use id ไว้จนกว่าจะเจอ <task-notification> ที่มี id เดียวกัน (v0.15.1)
+  // กันค้างตลอดไป: หมดอายุตาม timeout ของคำสั่ง (Bash default 30 นาที, สูงสุด 2 ชม.) + เผื่อ 2 นาที
+  addBg(a, b, ts) {
+    if (a.kind === 'main' && (b.name === 'Agent' || b.name === 'Task')) return; // subagent เบื้องหลังมีการ์ดของตัวเอง (hasKids) อยู่แล้ว
+    if (!a.bgJobs) a.bgJobs = new Map();
+    const t = Number(b.input && b.input.timeout);
+    const shell = b.name === 'Bash' || b.name === 'PowerShell';
+    const lim = shell ? Math.min(t > 0 ? t : 1800000, 7200000) : 7200000;
+    a.bgJobs.set(b.id, (ts || Date.now()) + lim + 120000);
+  }
+  bgCount(a, now) {
+    if (!a || !a.bgJobs) return 0;
+    const t = now || Date.now();
+    for (const [k, until] of a.bgJobs) if (t > until) a.bgJobs.delete(k);
+    return a.bgJobs.size;
+  }
+  // <task-notification> มาได้หลายรูป (user, queue-operation, attachment queued_command) และบางงานไม่มีบรรทัด user เลย
+  // ⇒ อ่าน tool-use-id จากบรรทัดดิบทุกชนิด แล้วลบงานนั้นออก
+  onTaskNote(rec, j, line) {
+    const id = rec.kind === 'main' ? 'c:' + rec.sid : 's:' + base(rec.file).replace(/^agent-|\.jsonl$/g, '');
+    const a = this.agents.get(id);
+    if (!a || !a.bgJobs || !a.bgJobs.size) return;
+    const re = /<tool-use-id>\s*(toolu_[A-Za-z0-9_-]+)\s*<\/tool-use-id>/g;
+    let m, hit = false;
+    while ((m = re.exec(line))) if (a.bgJobs.delete(m[1])) hit = true;
+    if (!hit) return;
+    const ts = Date.parse(j.timestamp) || 0;
+    if (ts) a.lastTs = Math.max(a.lastTs, ts);
+    if (a.status === 'waiting' && a.pending.size === 0 && this.bgCount(a) === 0) {
+      if (a.kind === 'main') this.setAction(a, 'waiting', { icon: 'bell', text: 'Background job done' }, ts, rec);
+      else this.setAction(a, 'thinking', { icon: 'bell', text: 'Background job done, reading result' }, ts, rec);
     }
   }
 
@@ -696,16 +733,17 @@ class Tracker {
       // อัปเดต meta ของ subagent (finished)
       if (a.kind === 'sub' && a.status !== 'done' && a.rec.metaFile && now - (a.metaCheck || 0) > 2500) {
         a.metaCheck = now;
-        try { const m = JSON.parse(fs.readFileSync(a.rec.metaFile, 'utf8')); if (m.finished && !(a.bg > 0)) this.finish(a, now); } catch (e) { /* skip */ }
+        try { const m = JSON.parse(fs.readFileSync(a.rec.metaFile, 'utf8')); if (m.finished && !(this.bgCount(a, now) > 0)) this.finish(a, now); } catch (e) { /* skip */ }
       }
       if (a.kind === 'sub') {
         if (a.status === 'done' && now - a.doneAt > 4200) a.leaving = now;
-        else if (a.status !== 'done' && now - a.lastTs > 240000) a.leaving = now;
+        else if (a.status !== 'done' && now - a.lastTs > 240000 && !(this.bgCount(a, now) > 0)) a.leaving = now;
       } else if (a.kind === 'codex') {
         if (a.status === 'done' && now - a.doneAt > 6000) a.leaving = now;
         else if (now - a.lastTs > 5 * 60000) a.leaving = now;
       } else if (a.kind === 'main') {
-        const hasKids = [...this.agents.values()].some((k) => k.parent === a.id && !k.leaving);
+        // มีงานเบื้องหลัง (เช่น Bash run_in_background ที่ upload อยู่) ⇒ ยังนับว่า active เหมือนมีผู้ช่วย (v0.15.1)
+        const hasKids = [...this.agents.values()].some((k) => k.parent === a.id && !k.leaving) || this.bgCount(a, now) > 0;
         if (!hasKids && now - a.lastTs > win) a.leaving = now;
       } else if (a.kind === 'demo') {
         if (a.status === 'done' && now - a.doneAt > 4200) a.leaving = now;
@@ -716,6 +754,7 @@ class Tracker {
     const idle = [...this.agents.values()].filter((a) => {
       if (a.kind !== 'main' || a.leaving) return false;
       if ([...this.agents.values()].some((k) => k.parent === a.id && !k.leaving)) return false;
+      if (this.bgCount(a, now) > 0) return false; // งานเบื้องหลังยังรันอยู่ ⇒ ยังไม่ว่าง
       const quiet = now - a.lastTs;
       if (a.status === 'waiting' || a.status === 'done') return a.pending.size === 0 && quiet > 5000; // ถามคำถาม / รออนุมัติ plan (tool ค้าง) ยังไม่นับว่าว่าง
       return a.pending.size === 0 && quiet > 180000; // ค้างกลางทาง (ปิดแท็บไปแล้ว)
@@ -1233,7 +1272,9 @@ class Room {
     let text = a.action.text, icon = a.action.icon;
     if (a.kind === 'main' && a.status === 'waiting') {
       const kids = [...this.p.tracker.agents.values()].filter((k) => k.parent === a.id && !k.leaving && k.status !== 'done').length;
+      const nbg = kids ? 0 : this.p.tracker.bgCount(a);
       if (kids) { text = `Waiting on ${kids} helper${kids > 1 ? 's' : ''}`; icon = 'hourglass'; }
+      else if (nbg) { text = `Waiting on ${nbg} background job${nbg > 1 ? 's' : ''}`; icon = 'hourglass'; }
     }
     if (icon !== n.icon) { n.bIcon.empty(); setIcon(n.bIcon, icon); n.icon = icon; }
     if (text !== n.text) {
