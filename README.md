@@ -16,7 +16,7 @@ It only **reads** the transcript files your agents already write. No hooks, no c
 - **Background subagents done right**: helpers started with `run_in_background` stay "working" until they really finish, and come back to their desk if they resume.
 - **Codex as a helper**: `codex exec` runs started by Claude sit as that Claude's helper. Standalone Codex sessions show up as their own lead.
 - **Colour by model**: Opus, Sonnet, Haiku and Codex each get their own calm accent colour.
-- **Custom agent names**: subagents you define in `.claude/agents/*.md` show a ★ nickname and a coloured role badge (for example `★ Tara [Tester]`), plugin agents show a grey badge with the plugin name. See [Custom agent names](#custom-agent-names).
+- **Custom agent names**: subagents you define in `.claude/agents/*.md` show a ★ nickname and a coloured role badge (for example `★ Pandora [Tester]`), plugin agents show a grey badge with the plugin name. See [Custom agent names](#custom-agent-names).
 - **Idle group**: finished agents move to a faded "Idle" row at the bottom with their last task, so you can see what just happened.
 - **Activity feed**: an optional list of recent events under the room.
 - **10 layouts**: floating popup, left / right sidebar, main-area tab, and top / bottom splits on every side (for example above your chat panel).
@@ -84,12 +84,12 @@ name: tester            # the id Claude uses (subagent_type)
 description: Use after changing code to run the tests...
 model: sonnet
 color: green            # standard Claude Code field, also colours the badge
-canopy-name: Tara       # nickname shown on the card
+canopy-name: Pandora      # nickname shown on the card
 canopy-role: Tester     # role badge
 ---
 ```
 
-The card then shows `★ Tara [Tester]` with the task title on the grey line, and the activity feed says "Delegating to Tara (Tester)". Files are read from `<vault>/.claude/agents/` and `~/.claude/agents/` every 15 seconds, the vault copy wins when both define the same name. Without the `canopy-*` fields a custom agent still gets the ★ and its id as the name. Supported `color` values: red, blue, green, yellow, purple, orange, pink, cyan or a hex code.
+The card then shows `★ Pandora [Tester]` with the task title on the grey line, and the activity feed says "Delegating to Pandora (Tester)". Files are read from `<vault>/.claude/agents/` and `~/.claude/agents/` every 15 seconds, the vault copy wins when both define the same name. Without the `canopy-*` fields a custom agent still gets the ★ and its id as the name. Supported `color` values: red, blue, green, yellow, purple, orange, pink, cyan or a hex code.
 
 ## Privacy and file access
 

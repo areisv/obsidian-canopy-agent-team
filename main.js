@@ -390,7 +390,7 @@ class Tracker {
   whoOf(a) {
     if (a.kind === 'main') return 'Claude';
     const b = badgeOf(a);
-    if (b && b.kind === 'custom') return b.nick; // custom agent ⇒ ชื่อเล่น (Tara, Rex, ...)
+    if (b && b.kind === 'custom') return b.nick; // custom agent ⇒ ชื่อเล่น (Pandora, Athena, ...)
     return clip(a.desc || a.name || 'Helper', 20);
   }
   newTask(a) {
@@ -595,9 +595,9 @@ class Tracker {
       { id: 'd:h2', name: 'General', model: 'claude-sonnet-5', desc: 'Build the pricing section', at: 5, end: 30, steps: [['book-open', 'Reading pricing.md'], ['pencil', 'Editing Pricing.tsx'], ['terminal', 'Running npm test'], ['terminal', 'Checking the build']] },
       { id: 'd:h3', name: 'Plan', model: 'claude-opus-5-5', desc: 'Outline the page sections', at: 7, end: 36, steps: [['sparkles', 'Thinking'], ['list-checks', 'Updating the task list'], ['file-plus', 'Writing outline.md'], ['sparkles', 'Reviewing the outline']] },
       { id: 'd:h4', name: 'Codex', kindDemo: 'codex', model: 'gpt-6.2-sol', desc: 'Render the hero illustration', at: 9, end: 44, steps: [['terminal', 'Running python render.py'], ['image', 'Viewing hero.png'], ['pencil', 'Editing render.py'], ['hourglass', 'Waiting for results']] },
-      { id: 'd:h5', name: 'Tester', model: 'claude-sonnet-5', desc: 'Run the test suite', badge: { kind: 'custom', nick: 'Tara', role: 'Tester', color: AGENT_COLORS.green }, at: 32, end: 50, steps: [['terminal', 'Running npm test'], ['book-open', 'Reading test output'], ['terminal', 'Running npm run lint'], ['list-checks', 'Writing the test report']] },
+      { id: 'd:h5', name: 'Tester', model: 'claude-sonnet-5', desc: 'Run the test suite', badge: { kind: 'custom', nick: 'Pandora', role: 'Tester', color: AGENT_COLORS.green }, at: 32, end: 50, steps: [['terminal', 'Running npm test'], ['book-open', 'Reading test output'], ['terminal', 'Running npm run lint'], ['list-checks', 'Writing the test report']] },
     ];
-    this.demo = { t0: now, lead, helpers, spawned: new Set(), leadSteps: [[0, 'thinking', 'sparkles', 'New task received'], [2, 'working', 'book-open', 'Reading brief.md'], [3, 'working', 'users', 'Delegating to Explore: find the components'], [5, 'working', 'users', 'Delegating to General: build pricing'], [7, 'working', 'users', 'Delegating to Plan: outline the page'], [9, 'working', 'terminal', 'Asking Codex to render the hero image'], [12, 'waiting', 'hourglass', 'Waiting on the team'], [31, 'working', 'users', 'Delegating to Tara (Tester): run the tests'], [33, 'waiting', 'hourglass', 'Waiting on the team'], [51, 'working', 'pencil', 'Merging results into index.html'], [55, 'waiting', 'message-square', 'Answered, waiting for you']] };
+    this.demo = { t0: now, lead, helpers, spawned: new Set(), leadSteps: [[0, 'thinking', 'sparkles', 'New task received'], [2, 'working', 'book-open', 'Reading brief.md'], [3, 'working', 'users', 'Delegating to Explore: find the components'], [5, 'working', 'users', 'Delegating to General: build pricing'], [7, 'working', 'users', 'Delegating to Plan: outline the page'], [9, 'working', 'terminal', 'Asking Codex to render the hero image'], [12, 'waiting', 'hourglass', 'Waiting on the team'], [31, 'working', 'users', 'Delegating to Pandora (Tester): run the tests'], [33, 'waiting', 'hourglass', 'Waiting on the team'], [51, 'working', 'pencil', 'Merging results into index.html'], [55, 'waiting', 'message-square', 'Answered, waiting for you']] };
   }
   demoTick(now) {
     const d = this.demo; const t = (now - d.t0) / 1000;
