@@ -1061,10 +1061,12 @@ class Room {
       n.bText.setText(text); n.text = text;
       n.bubble.removeClass('is-pop'); void n.bubble.offsetWidth; n.bubble.addClass('is-pop');
     }
-    // ผู้ช่วย: ชื่องานเป็นตัวหนา (แทน role อย่าง "General"), บรรทัดเทา = ชื่อแท็บ Claudian ที่สั่งงาน
-    // custom agent ⇒ "★ ชื่อเล่น" + ป้ายบทบาท, ชื่องานย้ายลงบรรทัดเทา, agent จาก plugin ⇒ ชื่อ agent + ป้ายชื่อ plugin
+    // subagent (v0.14.2): ตัวหนา = เป็น agent อะไร, บรรทัดเทา = ชื่องาน (เจ้าของทักว่าเห็นแต่ชื่องานแล้วไม่รู้ว่า agent ตัวไหน)
+    // custom ⇒ "★ ชื่อเล่น" + ป้ายบทบาทสี, plugin ⇒ ชื่อ agent + ป้ายเทาชื่อ plugin, ติดมากับ Claude ⇒ ชื่อประเภท (Explore, General, Fork)
+    // Codex ที่เป็นผู้ช่วยยังโชว์ชื่องานเหมือนเดิม
     const bd = badgeOf(a);
-    const label = a.kind === 'main' ? 'Claude' : bd ? (bd.kind === 'custom' ? '★ ' + bd.nick : bd.nick) : (a.desc || a.name);
+    const isSub = !!a.parent && (a.kind === 'sub' || a.kind === 'demo');
+    const label = a.kind === 'main' ? 'Claude' : bd ? (bd.kind === 'custom' ? '★ ' + bd.nick : bd.nick) : isSub ? (a.name || 'Helper') : (a.desc || a.name);
     n.nm.setText(label);
     n.nm.setAttr('title', a.kind === 'main' ? 'Claude' : bd ? `${bd.nick} (${bd.role}, ${bd.kind === 'custom' ? 'custom agent' : 'plugin agent'})${a.desc ? ': ' + a.desc : ''}` : `${a.name}${a.desc ? ': ' + a.desc : ''}`);
     const bkey = bd ? `${bd.kind}|${bd.role}|${bd.color}` : '';
@@ -1078,7 +1080,7 @@ class Room {
     }
     n.chip.setText(prettyModel(a.model) || (a.kind === 'codex' ? 'Codex' : ''));
     const sess = this.p.tracker.titleOf(a);
-    const where = (bd && a.desc) ? clip(a.desc, 60) : (sess || base(a.cwd) || 'session');
+    const where = ((bd || isSub) && a.desc) ? clip(a.desc, 60) : (sess || base(a.cwd) || 'session');
     n.sub.setText(`${where} · ${elapsed(now - a.startTs)}`);
     n.sub.setAttr('title', `Session: ${sess || '(untitled)'}\n${a.action.text}`);
   }
