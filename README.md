@@ -4,7 +4,7 @@
 
 Canopy Agent Team turns your Claude Code and Codex sessions into a small, calm office. The main agent sits at the big desk, its subagents and Codex helpers sit below with a line back to the lead, and a balloon next to each one says what it is doing right now: reading a file, running a command, delegating a task, waiting for you.
 
-It only **reads** the transcript files your agents already write. No hooks, no config changes, no network.
+It only **reads** the transcript files your agents already write. No hooks, no config changes, no network. The one thing it can write is your own custom agent files, and only when you press Save or Delete in the Manage custom agents window.
 
 <p align="center"><img src="docs/screenshot.png" alt="Canopy Agent Team: lead agents with their subagents, status balloons, Idle row and activity feed" width="380"></p>
 
@@ -17,6 +17,7 @@ It only **reads** the transcript files your agents already write. No hooks, no c
 - **Codex as a helper**: `codex exec` runs started by Claude sit as that Claude's helper. Standalone Codex sessions show up as their own lead.
 - **Colour by model**: Opus, Sonnet, Haiku and Codex each get their own calm accent colour.
 - **Custom agent names**: subagents you define in `.claude/agents/*.md` show a ★ nickname and a coloured role badge (for example `★ Pandora [Tester]`), plugin agents show a grey badge with the plugin name. See [Custom agent names](#custom-agent-names).
+- **Manage custom agents**: add, edit, duplicate and delete the subagents in `.claude/agents` (this vault) and `~/.claude/agents` (all projects) from a form with a live card preview, no YAML typing needed. See [Managing custom agents](#managing-custom-agents).
 - **Idle group**: finished agents move to a faded "Idle" row at the bottom with their last task, so you can see what just happened.
 - **Activity feed**: an optional list of recent events under the room.
 - **10 layouts**: floating popup, left / right sidebar, main-area tab, and top / bottom splits on every side (for example above your chat panel).
@@ -72,6 +73,7 @@ Settings → Community plugins → Browse → search **Canopy Agent Team** → I
 | Show activity feed | Recent events list under the room |
 | Hide commands in balloons | Shell commands show only "Running a command" (handy for screenshots) |
 | Session idle timeout (minutes) | When a quiet session counts as finished |
+| Custom agents | Opens the Manage custom agents window |
 | Reset popup position | Move the popup back to the default place |
 
 ## Custom agent names
@@ -91,6 +93,16 @@ canopy-role: Tester     # role badge
 
 The card then shows `★ Pandora [Tester]` with the task title on the grey line, and the activity feed says "Delegating to Pandora (Tester)". Files are read from `<vault>/.claude/agents/` and `~/.claude/agents/` every 15 seconds, the vault copy wins when both define the same name. Without the `canopy-*` fields a custom agent still gets the ★ and its id as the name. Supported `color` values: red, blue, green, yellow, purple, orange, pink, cyan or a hex code.
 
+## Managing custom agents
+
+Open the window from the person-with-gear button in the Canopy header, the command palette (`Canopy Agent Team: Manage custom agents`) or **Settings → Custom agents → Manage**.
+
+- **List**: every agent in both folders with its ★ nickname, role badge, id, model and description. Filter by name, nickname or role. An agent in `~/.claude/agents` that has the same name as one in the vault is marked **overridden**, because Claude Code uses the vault copy there. Files without a `name` field are listed as **no name** so you can fix them.
+- **New / Edit / Duplicate**: fill in Location, Name (the id Claude calls, also the file name), Nickname, Role badge, Color, Model, Tools, Description and System prompt. The card preview at the top updates as you type. Save with the button or Ctrl/Cmd + Enter.
+- **Delete**: asks first, then moves the file to your system trash so you can restore it.
+
+Editing keeps everything else in the file as it was: fields the form does not know (for example `permissionMode`), comments, YAML lists and line endings are left untouched, and a field is only rewritten when you change it. Saving without changes does not touch the file. Claude Code reads agent files when a session starts, so start a new session (or reload agents) to use your changes.
+
 ## Privacy and file access
 
 Obsidian asks plugins to disclose anything they do outside the vault. Here is everything this plugin touches:
@@ -109,9 +121,9 @@ If `CLAUDE_CONFIG_DIR` is set, it is used instead of `~/.claude`.
 
 **Reads (inside your vault)**: `.claudian/sessions/*.meta.json`, only the title, to label agents with the chat tab name when you use the Claudian chat plugin. Nothing happens if the folder does not exist. It also reads the frontmatter of `.claude/agents/*.md` in the vault (project-level custom subagents) for nicknames and role badges.
 
-**Writes**: only the plugin's own `data.json` (your settings and the short list of recently finished agents shown in the Idle row).
+**Writes**: the plugin's own `data.json` (your settings and the short list of recently finished agents shown in the Idle row). When you press Save or Delete in the Manage custom agents window, and only then, it also creates, changes, renames or moves to the trash the `.md` file of that agent in `<vault>/.claude/agents/` or `~/.claude/agents/`. Agent names are checked (lowercase letters, numbers and hyphens), so it cannot write anywhere else.
 
-**Never**: no network requests, no telemetry, no changes to Claude Code or Codex settings, no hooks.
+**Never**: no network requests, no telemetry, no changes to Claude Code or Codex settings, no hooks, no writes to transcripts or session files.
 
 Transcripts can contain sensitive text. Balloons show short summaries such as file names, search terms and commands. **Hide commands in balloons** hides shell commands, but file names and task titles are still visible, so think twice before sharing your screen.
 

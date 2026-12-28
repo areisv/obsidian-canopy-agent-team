@@ -272,3 +272,47 @@
 /* ชื่อยาวขึ้น (Canopy Agent Team) ⇒ ช่องแคบให้ตัดเป็น ... แทนการขึ้นบรรทัดใหม่ */
 .ar-title { min-width: 0; }
 .ar-title-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* หน้าต่าง Manage custom agents (ใช้ตัวแปรธีมของ Obsidian ให้ใช้ได้ทั้งธีมสว่าง / มืด) */
+.ar-am { width: min(760px, 94vw); }
+.ar-am .modal-content { display: flex; flex-direction: column; gap: 10px; }
+.ar-am-intro { color: var(--text-muted); font-size: var(--font-ui-small); line-height: 1.45; }
+.ar-am-bar { display: flex; gap: 8px; align-items: center; }
+.ar-am-search { flex: 1; min-width: 0; }
+.ar-am-list { display: flex; flex-direction: column; gap: 14px; max-height: 62vh; overflow-y: auto; padding-right: 2px; }
+.ar-am-sec { display: flex; flex-direction: column; gap: 6px; }
+.ar-am-sec-head { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
+.ar-am-sec-title { font-weight: 650; font-size: var(--font-ui-small); text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); }
+.ar-am-sec-path { font-family: var(--font-monospace); font-size: 11px; color: var(--text-faint); }
+.ar-am-sec-count { font-size: 11px; color: var(--text-faint); background: var(--background-modifier-hover); border-radius: 8px; padding: 0 6px; }
+.ar-am-sec-head .ar-am-icon { margin-left: auto; }
+.ar-am-empty { color: var(--text-faint); font-size: var(--font-ui-small); padding: 8px 10px; border: 1px dashed var(--background-modifier-border); border-radius: 8px; }
+.ar-am-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 8px 8px 12px; border: 1px solid var(--background-modifier-border); border-left: 3px solid var(--c); border-radius: 8px; background: var(--background-primary); }
+.ar-am-row:hover { background: var(--background-modifier-hover); }
+.ar-am-row.is-shadowed, .ar-am-row.is-broken { opacity: .7; }
+.ar-am-main { flex: 1; min-width: 0; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
+.ar-am-top, .ar-am-preview { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.ar-am-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.ar-am-nick { font-weight: 650; color: var(--text-normal); }
+.ar-am-role { font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 6px; color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
+.ar-am-id { font-family: var(--font-monospace); font-size: 11.5px; color: var(--text-muted); }
+.ar-am-chip { font-size: 10.5px; color: var(--text-muted); border: 1px solid var(--background-modifier-border); border-radius: 6px; padding: 0 5px; }
+.ar-am-chip.is-warn { color: var(--text-warning); border-color: color-mix(in srgb, var(--text-warning) 40%, transparent); }
+.ar-am-desc { font-size: var(--font-ui-smaller); color: var(--text-muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ar-am-acts { display: flex; gap: 2px; flex: none; }
+.ar-am-icon { all: unset; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; color: var(--text-muted); }
+.ar-am-icon:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.ar-am-icon svg { width: 15px; height: 15px; }
+.ar-am-back { align-self: flex-start; }
+.ar-am-note { color: var(--text-warning); font-size: var(--font-ui-small); }
+.ar-am-preview { padding: 10px 12px; border: 1px solid var(--background-modifier-border); border-left: 3px solid var(--c); border-radius: 8px; background: var(--background-secondary); }
+.ar-am-prev-hint { margin-left: auto; font-size: 10.5px; color: var(--text-faint); }
+.ar-am .setting-item { padding: 8px 0; }
+.ar-am-wide { width: min(320px, 40vw); }
+.ar-am-field { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--background-modifier-border); }
+.ar-am-ta { width: 100%; resize: vertical; margin-top: 4px; font-size: var(--font-ui-small); line-height: 1.45; }
+.ar-am-ta.is-mono { font-family: var(--font-monospace); font-size: 12px; }
+.ar-am-err { color: var(--text-error); font-size: var(--font-ui-smaller); }
+.ar-am-err:empty { display: none; }
+.ar-am-foot { margin-top: 0; }
+.ar-am-foot .ar-am-del { margin-right: auto; }

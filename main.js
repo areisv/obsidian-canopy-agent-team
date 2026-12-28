@@ -3,8 +3,8 @@
 // อ่านอย่างเดียว: ~/.claude/projects/**/*.jsonl, <session>/subagents/agent-*.jsonl (+ .meta.json),
 // ~/.claude/sessions/<pid>.json (ชื่อ session), ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl,
 // <vault>/.claude/agents/*.md + ~/.claude/agents/*.md (หัวไฟล์ custom agent: ชื่อเล่น / บทบาท / สี)
-// ไม่ต่อ network, ไม่เขียนไฟล์อื่นนอกจาก data.json ของ plugin เอง
-const { Plugin, PluginSettingTab, Setting, setIcon, ItemView, Menu, Notice } = require('obsidian');
+// ไม่ต่อ network, เขียนแค่ data.json ของ plugin เอง + .claude/agents/*.md เฉพาะตอนกด Save / Delete ในหน้าต่าง Manage custom agents
+const { Plugin, PluginSettingTab, Setting, setIcon, ItemView, Menu, Notice, Modal } = require('obsidian');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -70,19 +70,197 @@ function agentColor(c) {
   if (/^#[0-9a-f]{3,8}$/.test(c)) return c;
   return AGENT_COLORS[c] || '';
 }
-function parseAgentDef(text) {
-  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+// ---- frontmatter แบบเบา (ไม่มี YAML lib): อ่าน key ชั้นบนสุด, เขียนกลับโดยไม่แตะ key ที่ไม่รู้จัก ----
+// splitFm ⇒ { bom, eol, lines (บรรทัดใน frontmatter), gap (บรรทัดว่างหลัง --- ปิด), body } หรือ null
+function splitFm(text) {
+  text = String(text || '');
+  const bom = text.charCodeAt(0) === 0xFEFF ? '﻿' : '';
+  const t = bom ? text.slice(1) : text;
+  const m = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(t);
   if (!m) return null;
-  const f = {};
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line); // เอาแค่ key ชั้นบนสุด บรรทัดเดียว
-    if (!kv) continue;
-    let v = kv[2].replace(/\s+#.*$/, '').trim();
-    if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
-    f[kv[1].toLowerCase()] = v;
+  const rest = t.slice(m[0].length);
+  const gap = /^(?:[ \t]*\r?\n)*/.exec(rest)[0];
+  return { bom, eol: /\r\n/.test(t) ? '\r\n' : '\n', lines: m[1] ? m[1].split(/\r?\n/) : [], gap, body: rest.slice(gap.length) };
+}
+// แบ่งบรรทัดเป็นก้อนตาม key (บรรทัดย่อหน้า / list item ที่ตามมา = ของ key ก่อนหน้า)
+function fmBlocks(lines) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z][\w-]*)\s*:(?:\s|$)/.exec(lines[i]);
+    if (kv) { out.push({ key: kv[1].toLowerCase(), start: i, end: i + 1 }); continue; }
+    const last = out[out.length - 1];
+    const cont = (l) => /^(\s+\S|-\s|-$)/.test(l);
+    let j = i; while (j < lines.length && /^\s*$/.test(lines[j])) j++; // บรรทัดว่าง ⇒ ดูบรรทัดถัดไปที่มีของ
+    if (last && last.key && last.end === i && (cont(lines[i]) || (j > i && j < lines.length && cont(lines[j])))) last.end = i + 1;
+    else out.push({ key: null, start: i, end: i + 1 });
   }
-  if (!f.name) return null;
+  return out;
+}
+// ค่า scalar บรรทัดเดียว: "..." (มี escape), '...' ('' = '), plain (ตัด # comment)
+function fmScalar(v) {
+  v = String(v || '').trim();
+  if (v[0] === '"') {
+    let s = '';
+    for (let i = 1; i < v.length; i++) {
+      const c = v[i];
+      if (c === '"') return s;
+      if (c === '\\' && i + 1 < v.length) { const n = v[++i]; s += n === 'n' ? '\n' : n === 't' ? '\t' : n; } else s += c;
+    }
+    return s;
+  }
+  if (v[0] === "'") {
+    let s = '';
+    for (let i = 1; i < v.length; i++) {
+      if (v[i] === "'") { if (v[i + 1] === "'") { s += "'"; i++; continue; } return s; }
+      s += v[i];
+    }
+    return s;
+  }
+  return v.replace(/(^|\s+)#.*$/, '').trim();
+}
+function fmBlockValue(lines, b) {
+  const first = lines[b.start].replace(/^[^:]*:/, '').trim();
+  const rest = lines.slice(b.start + 1, b.end);
+  if (/^[|>][+-]?\d*(\s+#.*)?$/.test(first)) { // block scalar
+    const ls = rest.map((l) => l.trim());
+    return first[0] === '|' ? ls.join('\n').trim() : ls.filter(Boolean).join(' ').trim();
+  }
+  if (!fmScalar(first) && rest.some((l) => /^\s*-\s/.test(l))) return rest.map((l) => fmScalar(l.replace(/^\s*-\s*/, ''))).filter(Boolean).join(', '); // list
+  const fl = first.replace(/\s+#.*$/, '');
+  if (fl[0] === '[' && fl.endsWith(']')) return fl.slice(1, -1).split(',').map((x) => fmScalar(x)).filter(Boolean).join(', ');
+  return fmScalar(first + (rest.length ? ' ' + rest.map((l) => l.trim()).join(' ') : ''));
+}
+function readFm(text) {
+  const sp = splitFm(text);
+  if (!sp) return null;
+  const f = {};
+  for (const b of fmBlocks(sp.lines)) if (b.key && !(b.key in f)) f[b.key] = fmBlockValue(sp.lines, b);
+  return { fields: f, body: sp.body, sp };
+}
+// เขียนค่าเป็น YAML: plain ถ้าปลอดภัย ไม่งั้น "..." แบบ escape
+function yamlScalar(v) {
+  v = String(v == null ? '' : v);
+  const safe = v !== '' && v === v.trim() && !/[\r\n\t]/.test(v) && !/^[-?:,\[\]{}#&*!|>'"%@`]/.test(v) && !/: |:$| #/.test(v)
+    && !/^(true|false|yes|no|on|off|null|~)$/i.test(v) && !/^[-+.]?\d/.test(v);
+  return safe ? v : '"' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n').replace(/\t/g, '\\t') + '"';
+}
+function parseAgentDef(text) {
+  const r = readFm(text);
+  const f = r && r.fields;
+  if (!f || !f.name) return null;
   return { id: f.name, nick: f['canopy-name'] || '', role: f['canopy-role'] || '', color: agentColor(f.color) };
+}
+
+// ---------- จัดการ custom agent (เพิ่ม / แก้ / ลบไฟล์ .claude/agents/*.md) ----------
+// เขียนไฟล์เฉพาะตอนเจ้าของกด Save / Delete ในหน้าต่าง Manage custom agents เท่านั้น
+const AGENT_KEYS = ['name', 'description', 'tools', 'model', 'color', 'canopy-name', 'canopy-role'];
+const AGENT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const AGENT_MODELS = ['', 'inherit', 'sonnet', 'opus', 'haiku', 'fable'];
+function agentFields(text) {
+  const r = readFm(text);
+  const f = (r && r.fields) || {};
+  const o = {};
+  for (const k of AGENT_KEYS) o[k] = f[k] || '';
+  return { fields: o, body: r ? r.body : String(text || ''), ok: !!(r && f.name) };
+}
+// สร้างเนื้อไฟล์จากฟอร์ม, มีไฟล์เดิม ⇒ คง key อื่น / ลำดับ / บรรทัดที่ค่าไม่เปลี่ยนไว้ตามเดิม
+function buildAgentFile(oldText, data) {
+  const val = (k) => String(data[k] == null ? '' : data[k]).trim();
+  const body = String(data.body == null ? '' : data.body).replace(/\s+$/, '');
+  const sp = oldText != null ? splitFm(oldText) : null;
+  if (!sp) {
+    const lines = AGENT_KEYS.filter((k) => val(k)).map((k) => `${k}: ${yamlScalar(val(k))}`);
+    return `---\n${lines.join('\n')}\n---\n\n${body}\n`;
+  }
+  const lines = sp.lines.slice();
+  const blocks = fmBlocks(lines);
+  const repl = new Map(); // start ⇒ { end, lines }
+  const add = [];
+  for (const k of AGENT_KEYS) {
+    const v = val(k);
+    const b = blocks.find((x) => x.key === k);
+    if (b) {
+      if (fmBlockValue(lines, b) === v) continue; // ค่าไม่เปลี่ยน ⇒ คงบรรทัดเดิม (รวม comment / รูปแบบ list)
+      repl.set(b.start, { end: b.end, lines: v ? [`${lines[b.start].match(/^[A-Za-z][\w-]*/)[0]}: ${yamlScalar(v)}`] : [] });
+    } else if (v) add.push(`${k}: ${yamlScalar(v)}`);
+  }
+  const out = [];
+  for (let i = 0; i < lines.length;) {
+    const r = repl.get(i);
+    if (r) { out.push(...r.lines); i = r.end; } else out.push(lines[i++]);
+  }
+  out.push(...add);
+  const e = sp.eol;
+  const oldBody = sp.body.replace(/\s+$/, '');
+  const bodyOut = body === oldBody ? sp.body : body.replace(/\r?\n/g, e) + e;
+  // คงบรรทัดว่างหลัง --- แบบเดิม, ไฟล์เดิมไม่มี body เลย ⇒ เติม 1 บรรทัดว่างก่อน body ใหม่
+  const gap = sp.gap || (!sp.body && bodyOut ? e : '');
+  return `${sp.bom}---${e}${out.join(e)}${e}---${e}${gap}${bodyOut}`;
+}
+function validateAgent(data) {
+  const name = String(data.name || '').trim();
+  if (!name) return 'Name is required.';
+  if (!AGENT_NAME_RE.test(name)) return 'Name: use lowercase letters, numbers and hyphens only (for example code-reviewer).';
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/.test(name)) return `Name: "${name}" is reserved by Windows, pick another.`;
+  if (!String(data.description || '').trim()) return 'Description is required: Claude reads it to decide when to use this agent.';
+  const c = String(data.color || '').trim();
+  if (c && !agentColor(c)) return 'Color: pick one of the listed colours or a hex code like #3D7BD9.';
+  return '';
+}
+const samePath = (a, b) => !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+// โฟลเดอร์ที่จัดการได้: ของ vault (project) กับของ user (~/.claude/agents ใช้กับทุก project)
+function agentScopes(plugin) {
+  const out = [];
+  const vault = plugin.app.vault.adapter.basePath || '';
+  if (vault) out.push({ scope: 'project', label: 'This vault', hint: '.claude/agents', dir: path.join(vault, '.claude', 'agents') });
+  out.push({ scope: 'user', label: 'All projects', hint: '~/.claude/agents', dir: path.join(plugin.tracker.home(), 'agents') });
+  return out;
+}
+function listAgentFiles(scopes) {
+  const out = [];
+  for (const sc of scopes) {
+    let ents; try { ents = fs.readdirSync(sc.dir); } catch (e) { continue; }
+    for (const n of ents.filter((x) => x.toLowerCase().endsWith('.md')).sort()) {
+      const file = path.join(sc.dir, n);
+      let text = '';
+      try { const st = fs.statSync(file); if (!st.isFile() || st.size > 512 * 1024) continue; text = fs.readFileSync(file, 'utf8'); } catch (e) { continue; }
+      const r = agentFields(text);
+      out.push({ scope: sc.scope, sc, file, fileName: n, text, fields: r.fields, body: r.body, ok: r.ok });
+    }
+  }
+  // ชื่อซ้ำกัน: ของ vault ชนะของ user (ตามลำดับของ Claude Code)
+  const proj = new Set(out.filter((x) => x.scope === 'project' && x.ok).map((x) => x.fields.name));
+  for (const x of out) x.shadowed = x.scope === 'user' && x.ok && proj.has(x.fields.name);
+  return out;
+}
+// บันทึก: oldFile = ไฟล์เดิม (แก้ไข) หรือ null (สร้างใหม่ / duplicate), เปลี่ยนชื่อ ⇒ ไฟล์ย้ายตามชื่อ
+function saveAgentFile(sc, oldFile, oldText, data, all) {
+  const err = validateAgent(data);
+  if (err) throw new Error(err);
+  const name = String(data.name).trim();
+  const oldName = oldFile ? agentFields(oldText).fields.name : '';
+  // ชื่อเดิม ⇒ เขียนทับไฟล์เดิม (ไม่ย้ายแม้ชื่อไฟล์ไม่ตรง name), เปลี่ยนชื่อ ⇒ ไฟล์ย้ายเป็น <name>.md
+  const target = oldFile && name === oldName ? oldFile : path.join(sc.dir, name + '.md');
+  const clash = (all || []).find((x) => x.sc.dir === sc.dir && x.ok && x.fields.name === name && !samePath(x.file, oldFile));
+  if (clash) throw new Error(`An agent named "${name}" already exists in ${sc.hint} (${clash.fileName}).`);
+  if (!samePath(target, oldFile) && fs.existsSync(target)) throw new Error(`${sc.hint}/${name}.md already exists.`);
+  const text = buildAgentFile(oldFile ? oldText : null, data);
+  fs.mkdirSync(sc.dir, { recursive: true });
+  if (oldFile && !samePath(target, oldFile)) { fs.writeFileSync(target, text, 'utf8'); fs.unlinkSync(oldFile); }
+  else if (oldFile && path.basename(oldFile) !== path.basename(target)) { fs.renameSync(oldFile, target); fs.writeFileSync(target, text, 'utf8'); } // ต่างแค่ตัวพิมพ์
+  else if (!oldFile || text !== oldText) fs.writeFileSync(target, text, 'utf8');
+  return target;
+}
+// ลบ = ย้ายไปถังขยะของเครื่อง (กู้คืนได้), ใช้ไม่ได้ ⇒ เปลี่ยนชื่อเป็น .md.deleted (Claude Code ไม่อ่าน)
+async function trashAgentFile(file) {
+  try {
+    const sh = require('electron').shell;
+    if (sh && sh.trashItem) { await sh.trashItem(file); return 'trash'; }
+  } catch (e) { /* ไม่มี electron (เทสต์) หรือถังขยะใช้ไม่ได้ */ }
+  let dst = file + '.deleted', i = 1;
+  while (fs.existsSync(dst)) dst = `${file}.deleted${++i}`;
+  fs.renameSync(file, dst);
+  return dst;
 }
 // ป้ายของ subagent: custom (มีไฟล์ / isBuiltIn=false) ⇒ ★ ชื่อเล่น + บทบาท, จาก plugin ⇒ ชื่อ + ป้ายชื่อ plugin, ติดมากับ Claude ⇒ null
 function agentBadge(type, builtIn) {
@@ -786,6 +964,7 @@ class Room {
     const acts = head.createDiv({ cls: 'ar-actions' });
     const btn = (icon, tip, fn) => { const b = acts.createEl('button', { cls: 'ar-btn', attr: { 'aria-label': tip } }); setIcon(b, icon); b.onclick = (e) => { e.stopPropagation(); fn(e); }; return b; };
     btn('play', 'Play demo', () => { this.p.tracker.startDemo(); this.render(true); });
+    btn('user-cog', 'Manage custom agents', () => this.p.openAgentManager());
     btn('layout-dashboard', 'Change position', (e) => this.layoutMenu(e));
     if (mode === 'popup') btn('minus', 'Minimize', () => this.setCollapsed(true));
     else {
@@ -1157,6 +1336,230 @@ class Room {
 }
 
 // ---------- view สำหรับแผงซ้าย / ขวา / แท็บกลาง ----------
+// ---------- หน้าต่าง Manage custom agents ----------
+class ArConfirmModal extends Modal {
+  constructor(app, o) { super(app); this.o = o; }
+  onOpen() {
+    const o = this.o;
+    this.titleEl.setText(o.title);
+    this.contentEl.createEl('p', { text: o.message });
+    const row = this.contentEl.createDiv({ cls: 'modal-button-container' });
+    row.createEl('button', { text: 'Cancel' }).onclick = () => this.close();
+    const ok = row.createEl('button', { text: o.ok, cls: o.danger ? 'mod-warning' : 'mod-cta' });
+    ok.onclick = async () => { ok.disabled = true; this.close(); await o.onOk(); };
+  }
+  onClose() { this.contentEl.empty(); }
+}
+
+const AGENT_BODY_TEMPLATE = `You are a focused helper on this project's team.
+
+## How to work
+
+1. Read the task message and restate the goal in one line.
+2. Do the work inside the scope you were given.
+3. Report what you did, the files you touched and anything left open.
+
+## Limits
+
+- Ask the main agent instead of guessing when the task is unclear.
+`;
+
+class AgentManagerModal extends Modal {
+  constructor(app, plugin) { super(app); this.plugin = plugin; this.query = ''; this.dirty = false; }
+  onOpen() {
+    this.modalEl.addClass('ar-am');
+    this.scope.register(['Mod'], 'Enter', () => { if (this.saveFn) { this.saveFn(); return false; } });
+    this.showList();
+  }
+  onClose() { this.contentEl.empty(); }
+  // Esc / ปุ่ม x ตอนฟอร์มยังไม่บันทึก ⇒ ถามก่อนทิ้ง
+  close() {
+    if (this.dirty) { this.askDiscard(() => { this.dirty = false; super.close(); }); return; }
+    super.close();
+  }
+  askDiscard(fn) {
+    new ArConfirmModal(this.app, { title: 'Discard changes?', message: 'Your edits to this agent are not saved yet.', ok: 'Discard', danger: true, onOk: fn }).open();
+  }
+  load() { this.scopes = agentScopes(this.plugin); this.items = listAgentFiles(this.scopes); }
+  // ไฟล์เปลี่ยน ⇒ ให้ห้องอ่านป้ายใหม่ทันที ไม่ต้องรอรอบ 15 วิ
+  changed() {
+    const t = this.plugin.tracker;
+    t.defScan = 0; t.scanAgentDefs(Date.now());
+    if (this.plugin.room.isOpen) this.plugin.room.render(true);
+  }
+
+  showList() {
+    this.load(); this.dirty = false; this.saveFn = null;
+    const c = this.contentEl; c.empty();
+    this.titleEl.setText('Custom agents');
+    c.createDiv({ cls: 'ar-am-intro', text: 'Subagents Claude Code can hand work to. Each one is a Markdown file in a .claude/agents folder. Changes apply to Claude Code sessions started after you save.' });
+    const bar = c.createDiv({ cls: 'ar-am-bar' });
+    const search = bar.createEl('input', { cls: 'ar-am-search', attr: { type: 'search', placeholder: 'Filter by name, nickname or role' } });
+    search.value = this.query;
+    search.oninput = () => { this.query = search.value; this.renderList(); };
+    const nb = bar.createEl('button', { cls: 'mod-cta', text: 'New agent' });
+    nb.onclick = () => this.showForm(null, false);
+    this.listEl = c.createDiv({ cls: 'ar-am-list' });
+    this.renderList();
+  }
+  renderList() {
+    const el = this.listEl; el.empty();
+    const q = this.query.trim().toLowerCase();
+    for (const sc of this.scopes) {
+      const all = this.items.filter((x) => x.sc === sc);
+      const items = all.filter((x) => !q || [x.fields.name, x.fields['canopy-name'], x.fields['canopy-role'], x.fields.description, x.fileName].join(' ').toLowerCase().includes(q));
+      const sec = el.createDiv({ cls: 'ar-am-sec' });
+      const h = sec.createDiv({ cls: 'ar-am-sec-head' });
+      h.createSpan({ cls: 'ar-am-sec-title', text: sc.label });
+      h.createSpan({ cls: 'ar-am-sec-path', text: sc.hint, attr: { title: sc.dir } });
+      h.createSpan({ cls: 'ar-am-sec-count', text: String(all.length) });
+      const fo = h.createEl('button', { cls: 'ar-am-icon', attr: { 'aria-label': 'Show folder' } });
+      setIcon(fo, 'folder-open');
+      fo.onclick = () => this.showFolder(sc);
+      if (!items.length) sec.createDiv({ cls: 'ar-am-empty', text: q ? 'No match.' : 'No agents here yet.' });
+      for (const x of items) this.renderRow(sec, x);
+    }
+  }
+  renderRow(sec, x) {
+    const f = x.fields;
+    const row = sec.createDiv({ cls: 'ar-am-row' + (x.shadowed ? ' is-shadowed' : '') + (x.ok ? '' : ' is-broken') });
+    row.style.setProperty('--c', agentColor(f.color) || '#9aa0ae');
+    const main = row.createDiv({ cls: 'ar-am-main' });
+    main.onclick = () => this.showForm(x, false);
+    const top = main.createDiv({ cls: 'ar-am-top' });
+    top.createSpan({ cls: 'ar-am-dot' });
+    if (x.ok) {
+      top.createSpan({ cls: 'ar-am-nick', text: '★ ' + (f['canopy-name'] || prettyRole(f.name)) });
+      if (f['canopy-role']) top.createSpan({ cls: 'ar-am-role', text: f['canopy-role'] });
+      top.createSpan({ cls: 'ar-am-id', text: f.name });
+      if (f.model) top.createSpan({ cls: 'ar-am-chip', text: f.model });
+      if (x.shadowed) top.createSpan({ cls: 'ar-am-chip is-warn', text: 'overridden', attr: { title: 'This vault has an agent with the same name, Claude Code uses that one here.' } });
+    } else {
+      top.createSpan({ cls: 'ar-am-nick', text: x.fileName });
+      top.createSpan({ cls: 'ar-am-chip is-warn', text: 'no name', attr: { title: 'The frontmatter has no name field, so Claude Code skips this file. Open it to fix.' } });
+    }
+    main.createDiv({ cls: 'ar-am-desc', text: clip(f.description, 220) || 'No description' });
+    const acts = row.createDiv({ cls: 'ar-am-acts' });
+    const ib = (icon, tip, fn) => { const b = acts.createEl('button', { cls: 'ar-am-icon', attr: { 'aria-label': tip } }); setIcon(b, icon); b.onclick = (e) => { e.stopPropagation(); fn(); }; };
+    ib('pencil', 'Edit', () => this.showForm(x, false));
+    if (x.ok) ib('copy', 'Duplicate', () => this.showForm(x, true));
+    ib('trash-2', 'Delete', () => this.confirmDelete(x));
+  }
+  showFolder(sc) {
+    if (!fs.existsSync(sc.dir)) { new Notice(`${sc.hint} does not exist yet. It is created when you save the first agent there.`); return; }
+    try { require('electron').shell.openPath(sc.dir); } catch (e) { new Notice(sc.dir); }
+  }
+  confirmDelete(x) {
+    const f = x.fields;
+    const who = x.ok ? `${f['canopy-name'] || prettyRole(f.name)} (${f.name})` : x.fileName;
+    new ArConfirmModal(this.app, {
+      title: 'Delete agent?', ok: 'Delete', danger: true,
+      message: `${who} in ${x.sc.hint}/${x.fileName} moves to your system trash. Claude Code sessions started after this will no longer see it.`,
+      onOk: async () => {
+        try {
+          const r = await trashAgentFile(x.file);
+          new Notice(r === 'trash' ? `Moved ${x.fileName} to the trash.` : `Renamed to ${base(r)} (the system trash was not available).`);
+        } catch (e) { new Notice('Could not delete: ' + e.message); return; }
+        this.dirty = false; this.changed(); this.showList();
+      },
+    }).open();
+  }
+  uniqueName(sc, name) {
+    const used = new Set(this.items.filter((x) => x.sc === sc).map((x) => x.fields.name));
+    let n = `${name}-copy`, i = 2;
+    while (used.has(n) || fs.existsSync(path.join(sc.dir, n + '.md'))) n = `${name}-copy-${i++}`;
+    return n;
+  }
+
+  showForm(x, dup) {
+    const isNew = !x || dup;
+    let sc = x ? x.sc : this.scopes[0];
+    const data = { body: x ? x.body.replace(/\s+$/, '') : AGENT_BODY_TEMPLATE.trim() };
+    for (const k of AGENT_KEYS) data[k] = x ? x.fields[k] : '';
+    if (dup) { data.name = this.uniqueName(sc, x.fields.name); if (data['canopy-name']) data['canopy-name'] += ' 2'; }
+    this.dirty = !!dup;
+    const c = this.contentEl; c.empty();
+    this.titleEl.setText(dup ? 'Duplicate agent' : isNew ? 'New agent' : 'Edit agent');
+    const back = c.createEl('button', { cls: 'ar-am-back', text: '← All agents' });
+    back.onclick = () => { if (this.dirty) this.askDiscard(() => this.showList()); else this.showList(); };
+    if (x && !x.ok) c.createDiv({ cls: 'ar-am-note', text: 'This file has no name in its frontmatter, so Claude Code skips it. Fill in the fields and save to fix it.' });
+
+    // พรีวิวแบบเดียวกับการ์ดในห้อง
+    const prev = c.createDiv({ cls: 'ar-am-preview' });
+    const paint = () => {
+      prev.empty();
+      prev.style.setProperty('--c', agentColor(data.color) || '#9aa0ae');
+      prev.createSpan({ cls: 'ar-am-dot' });
+      prev.createSpan({ cls: 'ar-am-nick', text: '★ ' + (String(data['canopy-name']).trim() || prettyRole(String(data.name).trim()) || 'Nickname') });
+      const r = String(data['canopy-role']).trim();
+      if (r) prev.createSpan({ cls: 'ar-am-role', text: r });
+      prev.createSpan({ cls: 'ar-am-id', text: String(data.name).trim() || 'agent-name' });
+      prev.createSpan({ cls: 'ar-am-prev-hint', text: 'card preview' });
+    };
+    const set = (k, after) => (v) => { data[k] = v; this.dirty = true; paint(); if (after) after(v); };
+    paint();
+
+    new Setting(c).setName('Location')
+      .setDesc(isNew ? 'This vault = only Claude Code sessions opened in this vault. All projects = every project on this computer.' : 'To move it, duplicate it into the other location, then delete this one.')
+      .addDropdown((d) => {
+        for (const s of this.scopes) d.addOption(s.scope, `${s.label} (${s.hint})`);
+        d.setValue(sc.scope).onChange((v) => { sc = this.scopes.find((s) => s.scope === v) || sc; this.dirty = true; });
+        if (!isNew) d.setDisabled(true);
+      });
+    const nameSet = new Setting(c).setName('Name').setDesc('The id Claude uses to call it. Lowercase letters, numbers and hyphens, for example code-reviewer. Also the file name.');
+    const nameHint = nameSet.descEl.createDiv({ cls: 'ar-am-err' });
+    nameSet.addText((t) => t.setPlaceholder('code-reviewer').setValue(data.name).onChange(set('name', (v) => {
+      v = v.trim(); nameHint.setText(!v || AGENT_NAME_RE.test(v) ? '' : 'Only a-z, 0-9 and "-", starting with a letter or number.');
+    })));
+    new Setting(c).setName('Nickname').setDesc('Shown on the card as ★ Nickname. Canopy only, Claude Code ignores it.')
+      .addText((t) => t.setPlaceholder('Athena').setValue(data['canopy-name']).onChange(set('canopy-name')));
+    new Setting(c).setName('Role badge').setDesc('Short label next to the nickname. Canopy only.')
+      .addText((t) => t.setPlaceholder('Reviewer').setValue(data['canopy-role']).onChange(set('canopy-role')));
+    new Setting(c).setName('Color').setDesc('Claude Code colour field, also colours the badge.').addDropdown((d) => {
+      d.addOption('', 'None');
+      for (const k of Object.keys(AGENT_COLORS)) d.addOption(k, k.charAt(0).toUpperCase() + k.slice(1));
+      if (data.color && !(data.color in AGENT_COLORS)) d.addOption(data.color, data.color);
+      d.setValue(data.color).onChange(set('color'));
+    });
+    new Setting(c).setName('Model').setDesc('Not set = Claude Code default. inherit = same model as the main session.').addDropdown((d) => {
+      for (const m of AGENT_MODELS) d.addOption(m, m || 'Not set');
+      if (data.model && !AGENT_MODELS.includes(data.model)) d.addOption(data.model, data.model);
+      d.setValue(data.model).onChange(set('model'));
+    });
+    new Setting(c).setName('Tools').setDesc('Comma-separated, for example Read, Grep, Glob, Bash. Leave empty to allow every tool the main session has.')
+      .addText((t) => { t.setPlaceholder('All tools').setValue(data.tools).onChange(set('tools')); t.inputEl.addClass('ar-am-wide'); });
+
+    const area = (label, hint, k, rows, mono) => {
+      const w = c.createDiv({ cls: 'ar-am-field' });
+      w.createDiv({ cls: 'setting-item-name', text: label });
+      w.createDiv({ cls: 'setting-item-description', text: hint });
+      const ta = w.createEl('textarea', { cls: 'ar-am-ta' + (mono ? ' is-mono' : ''), attr: { rows: String(rows), spellcheck: 'false' } });
+      ta.value = data[k];
+      ta.oninput = () => set(k)(ta.value);
+      return ta;
+    };
+    area('Description', 'When Claude should use this agent. Claude reads this to decide, so say what it does and when to call it.', 'description', 3, false);
+    area('System prompt', 'Instructions the agent follows (the Markdown body of the file).', 'body', 14, true);
+
+    const err = c.createDiv({ cls: 'ar-am-err ar-am-err-main' });
+    const foot = c.createDiv({ cls: 'modal-button-container ar-am-foot' });
+    if (!isNew) {
+      const del = foot.createEl('button', { cls: 'mod-warning ar-am-del', text: 'Delete' });
+      del.onclick = () => this.confirmDelete(x);
+    }
+    foot.createEl('button', { text: 'Cancel' }).onclick = () => back.onclick();
+    const save = foot.createEl('button', { cls: 'mod-cta', text: 'Save', attr: { 'aria-label': 'Save (Ctrl/Cmd + Enter)' } });
+    this.saveFn = () => {
+      if (!isNew && !this.dirty) { this.showList(); return; } // ไม่ได้แก้อะไร ⇒ ไม่แตะไฟล์
+      let file;
+      try { file = saveAgentFile(sc, isNew ? null : x.file, isNew ? null : x.text, data, this.items); } catch (e) { err.setText(e.message); return; }
+      new Notice(`Saved ${base(file)} in ${sc.hint}. New Claude Code sessions will use it.`);
+      this.dirty = false; this.changed(); this.showList();
+    };
+    save.onclick = () => this.saveFn();
+  }
+}
+
 const VIEW_TYPE = 'agent-room-view';
 const MODES = {
   popup: 'Floating popup',
@@ -1194,6 +1597,7 @@ module.exports = class AgentRoomPlugin extends Plugin {
     this.addRibbonIcon('users', 'Canopy Agent Team', () => this.toggleRoom());
     this.addCommand({ id: 'toggle', name: 'Toggle (saved position)', callback: () => this.toggleRoom() });
     for (const [m, label] of Object.entries(MODES)) this.addCommand({ id: 'open-' + m, name: `Open as ${label}`, callback: () => this.setMode(m) });
+    this.addCommand({ id: 'manage-agents', name: 'Manage custom agents', callback: () => this.openAgentManager() });
     this.addCommand({ id: 'demo', name: 'Play 1-minute demo', callback: async () => { await this.openRoom(); this.tracker.startDemo(); } });
     this.addSettingTab(new AgentRoomSettings(this.app, this));
     this.app.workspace.onLayoutReady(() => {
@@ -1351,6 +1755,7 @@ module.exports = class AgentRoomPlugin extends Plugin {
   async setShowFeed(v) { this.settings.showFeed = v; await this.saveSettings(); if (this.room.isOpen) this.room.render(true); }
   async setMode(mode) { this.settings.mode = mode; await this.saveSettings(); await this.openRoom(mode); }
   async saveSettings() { await this.saveData(this.settings); }
+  openAgentManager() { new AgentManagerModal(this.app, this).open(); }
 };
 
 class AgentRoomSettings extends PluginSettingTab {
@@ -1369,6 +1774,7 @@ class AgentRoomSettings extends PluginSettingTab {
     new Setting(containerEl).setName('Show activity feed').setDesc('The 4-line strip under the room showing who just did what (also in the layout menu).').addToggle((t) => t.setValue(s.showFeed !== false).onChange(async (v) => { await this.plugin.setShowFeed(v); }));
     new Setting(containerEl).setName('Hide commands in balloons').setDesc('Useful for screenshots: Bash commands show only "Running a command".').addToggle((t) => t.setValue(s.hideCommands).onChange(async (v) => { s.hideCommands = v; await this.plugin.saveSettings(); }));
     new Setting(containerEl).setName('Session idle timeout (minutes)').addSlider((sl) => sl.setLimits(2, 60, 1).setValue(s.activeMinutes).setDynamicTooltip().onChange(async (v) => { s.activeMinutes = v; await this.plugin.saveSettings(); }));
+    new Setting(containerEl).setName('Custom agents').setDesc('Add, edit or delete the subagents in .claude/agents (this vault) and ~/.claude/agents (all projects). Also in the header and the command palette.').addButton((b) => b.setButtonText('Manage').setCta().onClick(() => this.plugin.openAgentManager()));
     new Setting(containerEl).setName('Reset popup position').addButton((b) => b.setButtonText('Reset').onClick(async () => { s.win = Object.assign({}, DEFAULTS.win); await this.plugin.saveSettings(); if (this.plugin.room.mode === 'popup') { this.plugin.room.unmount(); this.plugin.openRoom('popup'); } }));
   }
 }
