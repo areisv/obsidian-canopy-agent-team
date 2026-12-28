@@ -343,7 +343,8 @@ class Tracker {
         if (b.type === 'tool_use') {
           const act = describeTool(b.name, b.input, hide);
           a.pending.set(b.id, act);
-          if (b.input && b.input.run_in_background === true) a.bg = (a.bg || 0) + 1;
+          // fork subagent: บรรทัดแรก ๆ ของ transcript เป็นสำเนาคำสั่ง Agent ของตัวหลักที่สร้าง fork นี้ (run_in_background) ⇒ ไม่ใช่งานเบื้องหลังของตัวเอง
+          if (b.input && b.input.run_in_background === true && !(rec.meta && rec.meta.toolUseId === b.id)) a.bg = (a.bg || 0) + 1;
           if (act.raw && /\bcodex(\.exe|\.cmd)?\s+(exec|e)\b/i.test(act.raw)) a.codexAt = Date.now();
           this.setAction(a, act.wait ? 'waiting' : 'working', act, ts, rec);
           sawTool = true;
