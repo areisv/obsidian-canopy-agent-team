@@ -113,7 +113,7 @@ class Tracker {
   constructor(plugin) {
     this.p = plugin;
     // ตัวที่ทำเสร็จแล้ว (inactive): เก็บข้ามการเปิด-ปิดห้อง + บันทึกลง data.json
-    this.inactive = new Map((plugin.settings.inactive || []).filter((h) => h && h.id).map((h) => [h.id, h]));
+    this.inactive = new Map((plugin.settings.inactive || []).filter((h) => h && h.id && h.kind !== 'sub').map((h) => [h.id, h])); // v0.13.2: ล้าง subagent ที่ค้างจากรุ่นก่อน
     this.reset();
   }
   reset() {
@@ -478,6 +478,7 @@ class Tracker {
   inactiveMax() { const v = this.s.inactiveMax; return Math.max(0, v == null ? 8 : v); }
   retire(a, now) {
     if (!a || !a.id || /^demo/.test(a.kind) || a.id.startsWith('d:')) return;
+    if (a.kind === 'sub' || a.parent) return; // กลุ่ม Idle โชว์แค่ agent หลัก, ผู้ช่วย (subagent / Codex ที่ Claude สั่ง) ไม่เก็บ (v0.13.2 เจ้าของสั่ง)
     if (!this.inactiveMax()) return;
     const w = a.lastWork || a.action || {};
     this.inactive.set(a.id, {
