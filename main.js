@@ -1,7 +1,8 @@
 'use strict';
 // Canopy Agent Team — ห้องทำงานของ AI agent แบบ realtime (Claude Code + subagent + Codex)
 // อ่านอย่างเดียว: ~/.claude/projects/**/*.jsonl, <session>/subagents/agent-*.jsonl (+ .meta.json),
-// ~/.claude/sessions/<pid>.json (ชื่อ session), ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
+// ~/.claude/sessions/<pid>.json (ชื่อ session), ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl,
+// <vault>/.claude/agents/*.md + ~/.claude/agents/*.md (หัวไฟล์ custom agent: ชื่อเล่น / บทบาท / สี)
 // ไม่ต่อ network, ไม่เขียนไฟล์อื่นนอกจาก data.json ของ plugin เอง
 const { Plugin, PluginSettingTab, Setting, setIcon, ItemView, Menu, Notice } = require('obsidian');
 const fs = require('fs');
@@ -55,7 +56,51 @@ function prettyModel(m) {
 function prettyRole(t) {
   if (!t) return 'Helper';
   if (t === 'general-purpose') return 'General';
+  t = String(t).split(':').pop(); // agent จาก plugin = "<plugin>:<agent>"
   return t.split(/[-_ ]/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+// ---------- custom agent (.claude/agents/*.md) ----------
+// frontmatter ที่อ่าน: name (id ที่ Claude เรียก), color (field มาตรฐานของ Claude Code),
+// canopy-name (ชื่อเล่นที่โชว์), canopy-role (ป้ายบทบาท) — Tracker.scanAgentDefs() อัปเดต map นี้
+const AGENT_DEFS = new Map();
+const AGENT_COLORS = { red: '#D0564F', blue: '#3D7BD9', green: '#2E9E68', yellow: '#B8921C', purple: '#8A5CD1', orange: '#DB7430', pink: '#CF5A98', cyan: '#1C9BB0' };
+function agentColor(c) {
+  c = String(c || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{3,8}$/.test(c)) return c;
+  return AGENT_COLORS[c] || '';
+}
+function parseAgentDef(text) {
+  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!m) return null;
+  const f = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line); // เอาแค่ key ชั้นบนสุด บรรทัดเดียว
+    if (!kv) continue;
+    let v = kv[2].replace(/\s+#.*$/, '').trim();
+    if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
+    f[kv[1].toLowerCase()] = v;
+  }
+  if (!f.name) return null;
+  return { id: f.name, nick: f['canopy-name'] || '', role: f['canopy-role'] || '', color: agentColor(f.color) };
+}
+// ป้ายของ subagent: custom (มีไฟล์ / isBuiltIn=false) ⇒ ★ ชื่อเล่น + บทบาท, จาก plugin ⇒ ชื่อ + ป้ายชื่อ plugin, ติดมากับ Claude ⇒ null
+function agentBadge(type, builtIn) {
+  if (!type) return null;
+  const d = AGENT_DEFS.get(type);
+  if (d) return { kind: 'custom', nick: d.nick || prettyRole(type), role: d.role || prettyRole(type), color: d.color };
+  if (type.includes(':')) return { kind: 'plugin', nick: prettyRole(type), role: type.split(':')[0], color: '' };
+  if (builtIn === false) return { kind: 'custom', nick: prettyRole(type), role: 'Custom', color: '' };
+  return null;
+}
+function badgeOf(a) {
+  if (!a || a.kind === 'main' || a.kind === 'codex') return null;
+  if (a.demoBadge) return a.demoBadge;
+  return agentBadge(a.role, a.builtIn);
+}
+function agentLabel(type) {
+  const b = agentBadge(type);
+  return b && b.kind === 'custom' ? `${b.nick} (${b.role})` : prettyRole(type);
 }
 
 // ---------- คำอธิบาย tool call สำหรับ balloon ----------
@@ -76,7 +121,7 @@ function describeTool(name, input, hide) {
     case 'Glob': return { icon: 'folder-search', text: `Finding ${clip(i.pattern, 36)}` };
     case 'WebSearch': return { icon: 'globe', text: `Web search: ${clip(i.query, 48)}` };
     case 'WebFetch': { let h = ''; try { h = new URL(i.url).host; } catch (e) { h = clip(i.url, 30); } return { icon: 'globe', text: `Opening ${h}` }; }
-    case 'Agent': case 'Task': return { icon: 'users', text: `Delegating to ${prettyRole(i.subagent_type)}: ${clip(i.description, 40)}` };
+    case 'Agent': case 'Task': return { icon: 'users', text: `Delegating to ${agentLabel(i.subagent_type)}: ${clip(i.description, 40)}` };
     case 'TodoWrite': case 'TaskCreate': case 'TaskUpdate': return { icon: 'list-checks', text: 'Updating the task list' };
     case 'Skill': return { icon: 'puzzle', text: `Using skill ${clip(i.skill, 30)}` };
     case 'AskUserQuestion': return { icon: 'help-circle', text: 'Asking you a question', wait: true };
@@ -166,8 +211,37 @@ class Tracker {
     if (a.kind === 'codex') { const m = /([0-9a-f]{8}-[0-9a-f-]{27,})\.jsonl$/i.exec(a.id); return m ? (this.titles.get(m[1]) || '') : ''; }
     return '';
   }
+  // custom agent: อ่านหัวไฟล์ .claude/agents/*.md ทุก 15 วิ (ของ vault ชนะของ user ตามลำดับของ Claude Code)
+  scanAgentDefs(now) {
+    if (now - (this.defScan || 0) < 15000) return;
+    this.defScan = now;
+    const vault = this.p.app.vault.adapter.basePath || '';
+    const dirs = [path.join(this.home(), 'agents')];
+    if (vault) dirs.push(path.join(vault, '.claude', 'agents'));
+    if (!this.defCache) this.defCache = new Map();
+    const next = new Map();
+    for (const dir of dirs) {
+      let ents; try { ents = fs.readdirSync(dir); } catch (e) { continue; }
+      for (const n of ents) {
+        if (!n.endsWith('.md')) continue;
+        const f = path.join(dir, n);
+        let st; try { st = fs.statSync(f); } catch (e) { continue; }
+        let c = this.defCache.get(f);
+        if (!c || c.m !== st.mtimeMs) {
+          const buf = Buffer.alloc(Math.min(16384, st.size)); // frontmatter อยู่หัวไฟล์
+          try { const fd = fs.openSync(f, 'r'); try { fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); } } catch (e) { continue; }
+          c = { m: st.mtimeMs, def: parseAgentDef(buf.toString('utf8')) };
+          this.defCache.set(f, c);
+        }
+        if (c.def) next.set(c.def.id, c.def);
+      }
+    }
+    AGENT_DEFS.clear();
+    for (const [k, v] of next) AGENT_DEFS.set(k, v);
+  }
   scan(now) {
     this.scanTitles(now);
+    this.scanAgentDefs(now);
     const win = this.s.activeMinutes * 60000;
     const proj = path.join(this.home(), 'projects');
     const vault = (this.p.app.vault.adapter.basePath || '').toLowerCase();
@@ -289,6 +363,7 @@ class Tracker {
         const m = rec.meta || {};
         a.parent = 'c:' + rec.sid; a.name = prettyRole(m.agentType); a.role = m.agentType || '';
         a.desc = m.description || ''; a.model = m.model || ''; a.background = m.requestShape === 'background';
+        a.builtIn = m.isBuiltIn; // false = custom agent (ป้าย ★)
       } else if (rec.kind === 'codex') { a.name = 'Codex'; }
       this.agents.set(id, a);
     }
@@ -312,7 +387,12 @@ class Tracker {
   }
 
   // ชื่อในรายการล่าสุด: ใช้ชื่องาน (description) ของผู้ช่วย อ่านรู้เรื่องกว่าประเภท agent
-  whoOf(a) { return a.kind === 'main' ? 'Claude' : clip(a.desc || a.name || 'Helper', 20); }
+  whoOf(a) {
+    if (a.kind === 'main') return 'Claude';
+    const b = badgeOf(a);
+    if (b && b.kind === 'custom') return b.nick; // custom agent ⇒ ชื่อเล่น (Tara, Rex, ...)
+    return clip(a.desc || a.name || 'Helper', 20);
+  }
   newTask(a) {
     const now = Date.now();
     if (now - (this.lastNewTask || 0) < 4000) return;
@@ -515,8 +595,9 @@ class Tracker {
       { id: 'd:h2', name: 'General', model: 'claude-sonnet-5', desc: 'Build the pricing section', at: 5, end: 30, steps: [['book-open', 'Reading pricing.md'], ['pencil', 'Editing Pricing.tsx'], ['terminal', 'Running npm test'], ['terminal', 'Checking the build']] },
       { id: 'd:h3', name: 'Plan', model: 'claude-opus-5-5', desc: 'Outline the page sections', at: 7, end: 36, steps: [['sparkles', 'Thinking'], ['list-checks', 'Updating the task list'], ['file-plus', 'Writing outline.md'], ['sparkles', 'Reviewing the outline']] },
       { id: 'd:h4', name: 'Codex', kindDemo: 'codex', model: 'gpt-6.2-sol', desc: 'Render the hero illustration', at: 9, end: 44, steps: [['terminal', 'Running python render.py'], ['image', 'Viewing hero.png'], ['pencil', 'Editing render.py'], ['hourglass', 'Waiting for results']] },
+      { id: 'd:h5', name: 'Tester', model: 'claude-sonnet-5', desc: 'Run the test suite', badge: { kind: 'custom', nick: 'Tara', role: 'Tester', color: AGENT_COLORS.green }, at: 32, end: 50, steps: [['terminal', 'Running npm test'], ['book-open', 'Reading test output'], ['terminal', 'Running npm run lint'], ['list-checks', 'Writing the test report']] },
     ];
-    this.demo = { t0: now, lead, helpers, spawned: new Set(), leadSteps: [[0, 'thinking', 'sparkles', 'New task received'], [2, 'working', 'book-open', 'Reading brief.md'], [3, 'working', 'users', 'Delegating to Explore: find the components'], [5, 'working', 'users', 'Delegating to General: build pricing'], [7, 'working', 'users', 'Delegating to Plan: outline the page'], [9, 'working', 'terminal', 'Asking Codex to render the hero image'], [12, 'waiting', 'hourglass', 'Waiting on the team'], [46, 'working', 'pencil', 'Merging results into index.html'], [52, 'waiting', 'message-square', 'Answered, waiting for you']] };
+    this.demo = { t0: now, lead, helpers, spawned: new Set(), leadSteps: [[0, 'thinking', 'sparkles', 'New task received'], [2, 'working', 'book-open', 'Reading brief.md'], [3, 'working', 'users', 'Delegating to Explore: find the components'], [5, 'working', 'users', 'Delegating to General: build pricing'], [7, 'working', 'users', 'Delegating to Plan: outline the page'], [9, 'working', 'terminal', 'Asking Codex to render the hero image'], [12, 'waiting', 'hourglass', 'Waiting on the team'], [31, 'working', 'users', 'Delegating to Tara (Tester): run the tests'], [33, 'waiting', 'hourglass', 'Waiting on the team'], [51, 'working', 'pencil', 'Merging results into index.html'], [55, 'waiting', 'message-square', 'Answered, waiting for you']] };
   }
   demoTick(now) {
     const d = this.demo; const t = (now - d.t0) / 1000;
@@ -526,7 +607,7 @@ class Tracker {
     for (const h of d.helpers) {
       if (t >= h.at && !d.spawned.has(h.id)) {
         d.spawned.add(h.id);
-        this.agents.set(h.id, { id: h.id, kind: h.kindDemo === 'codex' ? 'demo-codex' : 'demo', name: h.name, model: h.model, desc: h.desc, parent: d.lead.id, pending: new Map(), status: 'thinking', action: { icon: 'sparkles', text: 'Got the task, planning' }, actionAt: now, startTs: now, lastTs: now, doneAt: 0, leaving: 0, version: 0, seed: hash(h.id), cwd: '' });
+        this.agents.set(h.id, { id: h.id, kind: h.kindDemo === 'codex' ? 'demo-codex' : 'demo', name: h.name, model: h.model, desc: h.desc, demoBadge: h.badge || null, parent: d.lead.id, pending: new Map(), status: 'thinking', action: { icon: 'sparkles', text: 'Got the task, planning' }, actionAt: now, startTs: now, lastTs: now, doneAt: 0, leaving: 0, version: 0, seed: hash(h.id), cwd: '' });
       }
       const a = this.agents.get(h.id); if (!a || a.leaving) continue;
       a.lastTs = now;
@@ -946,9 +1027,10 @@ class Room {
     const label = side.createDiv({ cls: 'ar-label' });
     const nameRow = label.createDiv({ cls: 'ar-name' });
     const nm = nameRow.createSpan({ cls: 'ar-nm' });
+    const badge = nameRow.createSpan({ cls: 'ar-role' }); // บทบาทของ custom agent / ชื่อ plugin (ว่าง = ซ่อน)
     const chip = nameRow.createSpan({ cls: 'ar-chip' });
     const sub = label.createDiv({ cls: 'ar-sub' });
-    return { el, lead, bubble, bIcon, bText, nm, chip, sub, icon: '', text: '', status: '', model: null };
+    return { el, lead, bubble, bIcon, bText, nm, badge, chip, sub, icon: '', text: '', status: '', model: null };
   }
 
   updateNode(n, a, now) {
@@ -980,12 +1062,23 @@ class Room {
       n.bubble.removeClass('is-pop'); void n.bubble.offsetWidth; n.bubble.addClass('is-pop');
     }
     // ผู้ช่วย: ชื่องานเป็นตัวหนา (แทน role อย่าง "General"), บรรทัดเทา = ชื่อแท็บ Claudian ที่สั่งงาน
-    const label = a.kind === 'main' ? 'Claude' : (a.desc || a.name);
+    // custom agent ⇒ "★ ชื่อเล่น" + ป้ายบทบาท, ชื่องานย้ายลงบรรทัดเทา, agent จาก plugin ⇒ ชื่อ agent + ป้ายชื่อ plugin
+    const bd = badgeOf(a);
+    const label = a.kind === 'main' ? 'Claude' : bd ? (bd.kind === 'custom' ? '★ ' + bd.nick : bd.nick) : (a.desc || a.name);
     n.nm.setText(label);
-    n.nm.setAttr('title', a.kind === 'main' ? 'Claude' : `${a.name}${a.desc ? ': ' + a.desc : ''}`);
+    n.nm.setAttr('title', a.kind === 'main' ? 'Claude' : bd ? `${bd.nick} (${bd.role}, ${bd.kind === 'custom' ? 'custom agent' : 'plugin agent'})${a.desc ? ': ' + a.desc : ''}` : `${a.name}${a.desc ? ': ' + a.desc : ''}`);
+    const bkey = bd ? `${bd.kind}|${bd.role}|${bd.color}` : '';
+    if (n.bkey !== bkey) {
+      n.bkey = bkey;
+      n.badge.setText(bd ? bd.role : '');
+      n.badge.toggleClass('is-plugin', !!bd && bd.kind === 'plugin');
+      n.nm.toggleClass('is-custom', !!bd && bd.kind === 'custom');
+      if (bd && bd.color) { n.badge.style.setProperty('--b', bd.color); n.nm.style.setProperty('--b', bd.color); }
+      else { n.badge.style.removeProperty('--b'); n.nm.style.removeProperty('--b'); }
+    }
     n.chip.setText(prettyModel(a.model) || (a.kind === 'codex' ? 'Codex' : ''));
     const sess = this.p.tracker.titleOf(a);
-    const where = sess || base(a.cwd) || 'session';
+    const where = (bd && a.desc) ? clip(a.desc, 60) : (sess || base(a.cwd) || 'session');
     n.sub.setText(`${where} · ${elapsed(now - a.startTs)}`);
     n.sub.setAttr('title', `Session: ${sess || '(untitled)'}\n${a.action.text}`);
   }

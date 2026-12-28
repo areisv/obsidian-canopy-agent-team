@@ -16,6 +16,7 @@ It only **reads** the transcript files your agents already write. No hooks, no c
 - **Background subagents done right**: helpers started with `run_in_background` stay "working" until they really finish, and come back to their desk if they resume.
 - **Codex as a helper**: `codex exec` runs started by Claude sit as that Claude's helper. Standalone Codex sessions show up as their own lead.
 - **Colour by model**: Opus, Sonnet, Haiku and Codex each get their own calm accent colour.
+- **Custom agent names**: subagents you define in `.claude/agents/*.md` show a ★ nickname and a coloured role badge (for example `★ Tara [Tester]`), plugin agents show a grey badge with the plugin name. See [Custom agent names](#custom-agent-names).
 - **Idle group**: finished agents move to a faded "Idle" row at the bottom with their last task, so you can see what just happened.
 - **Activity feed**: an optional list of recent events under the room.
 - **10 layouts**: floating popup, left / right sidebar, main-area tab, and top / bottom splits on every side (for example above your chat panel).
@@ -73,6 +74,23 @@ Settings → Community plugins → Browse → search **Canopy Agent Team** → I
 | Session idle timeout (minutes) | When a quiet session counts as finished |
 | Reset popup position | Move the popup back to the default place |
 
+## Custom agent names
+
+Give your own subagents a nickname and a role badge by adding two optional fields to their frontmatter. Claude Code ignores fields it does not know, so the agent keeps working as before.
+
+```yaml
+---
+name: tester            # the id Claude uses (subagent_type)
+description: Use after changing code to run the tests...
+model: sonnet
+color: green            # standard Claude Code field, also colours the badge
+canopy-name: Tara       # nickname shown on the card
+canopy-role: Tester     # role badge
+---
+```
+
+The card then shows `★ Tara [Tester]` with the task title on the grey line, and the activity feed says "Delegating to Tara (Tester)". Files are read from `<vault>/.claude/agents/` and `~/.claude/agents/` every 15 seconds, the vault copy wins when both define the same name. Without the `canopy-*` fields a custom agent still gets the ★ and its id as the name. Supported `color` values: red, blue, green, yellow, purple, orange, pink, cyan or a hex code.
+
 ## Privacy and file access
 
 Obsidian asks plugins to disclose anything they do outside the vault. Here is everything this plugin touches:
@@ -84,11 +102,12 @@ Obsidian asks plugins to disclose anything they do outside the vault. Here is ev
 | `~/.claude/projects/**/*.jsonl` | Claude Code session transcripts: what each agent is doing |
 | `~/.claude/projects/**/subagents/agent-*.jsonl` and `.meta.json` | Subagent transcripts and names |
 | `~/.claude/sessions/*.json` | Session titles |
+| `~/.claude/agents/*.md` | Frontmatter of your custom subagents (name, color, nickname) |
 | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | Codex transcripts (only when "Show Codex" is on) |
 
 If `CLAUDE_CONFIG_DIR` is set, it is used instead of `~/.claude`.
 
-**Reads (inside your vault)**: `.claudian/sessions/*.meta.json`, only the title, to label agents with the chat tab name when you use the Claudian chat plugin. Nothing happens if the folder does not exist.
+**Reads (inside your vault)**: `.claudian/sessions/*.meta.json`, only the title, to label agents with the chat tab name when you use the Claudian chat plugin. Nothing happens if the folder does not exist. It also reads the frontmatter of `.claude/agents/*.md` in the vault (project-level custom subagents) for nicknames and role badges.
 
 **Writes**: only the plugin's own `data.json` (your settings and the short list of recently finished agents shown in the Idle row).
 
