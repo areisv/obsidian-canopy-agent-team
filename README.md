@@ -6,7 +6,7 @@ Canopy Agent Team turns your Claude Code and Codex sessions into a small, calm o
 
 It only **reads** the transcript files your agents already write. No hooks, no config changes, no network.
 
-<!-- ![Canopy Agent Team](docs/screenshot.png)  (add docs/screenshot.png, then remove this comment) -->
+<p align="center"><img src="docs/screenshot.png" alt="Canopy Agent Team: lead agents with their subagents, status balloons, Idle row and activity feed" width="380"></p>
 
 > Unofficial community plugin. Not affiliated with or endorsed by Anthropic or OpenAI. "Claude" and "Claude Code" are trademarks of Anthropic, "Codex" is a trademark of OpenAI.
 
