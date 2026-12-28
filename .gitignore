@@ -1,0 +1,7 @@
+# Plugin settings of a real install: holds session titles and task names, never commit
+data.json
+
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
