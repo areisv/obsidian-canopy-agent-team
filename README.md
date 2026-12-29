@@ -18,7 +18,8 @@ It only **reads** the transcript files your agents already write. No hooks, no c
 - **Colour by model**: Opus, Sonnet, Haiku and Codex each get their own calm accent colour.
 - **Custom agent names**: subagents you define in `.claude/agents/*.md` show a ★ nickname and a coloured role badge (for example `★ Pandora [Tester]`), plugin agents show a grey badge with the plugin name. See [Custom agent names](#custom-agent-names).
 - **Manage custom agents**: add, edit, duplicate and delete the subagents in `.claude/agents` (this vault) and `~/.claude/agents` (all projects) from a form with a live card preview, no YAML typing needed. See [Managing custom agents](#managing-custom-agents).
-- **Idle group**: finished agents move to a faded "Idle" row at the bottom with their last task, so you can see what just happened.
+- **Workflow cards**: with the [Canopy AI Workflow Editor](https://github.com/areisv/obsidian-canopy-ai-workflow-editor) plugin installed, each workflow an agent is following shows as a card under that agent, so you can see which agent is using which workflow right now. Click a card to open the flow in the editor.
+- **Idle group**: finished agents move to a compact, faded "Idle" grid at the bottom with their last task, so you can see what just happened.
 - **Activity feed**: an optional list of recent events under the room.
 - **10 layouts**: floating popup, left / right sidebar, main-area tab, and top / bottom splits on every side (for example above your chat panel).
 - **Fold the pane** in split layouts down to a single header bar, click to unfold.
@@ -70,6 +71,7 @@ Settings → Community plugins → Browse → search **Canopy Agent Team** → I
 | Reveal on new task | Switch to the room tab when a new task starts |
 | Idle sessions kept at the top | How many finished sessions stay in the main group |
 | Idle agents to show | How many finished agents stay in the faded Idle row (0 = hide) |
+| Show workflows | Workflow cards under each agent (needs Canopy AI Workflow Editor) |
 | Show activity feed | Recent events list under the room |
 | Hide commands in balloons | Shell commands show only "Running a command" (handy for screenshots) |
 | Session idle timeout (minutes) | When a quiet session counts as finished |
@@ -119,7 +121,7 @@ Obsidian asks plugins to disclose anything they do outside the vault. Here is ev
 
 If `CLAUDE_CONFIG_DIR` is set, it is used instead of `~/.claude`.
 
-**Reads (inside your vault)**: `.claudian/sessions/*.meta.json`, only the title, to label agents with the chat tab name when you use the Claudian chat plugin. Nothing happens if the folder does not exist. It also reads the frontmatter of `.claude/agents/*.md` in the vault (project-level custom subagents) for nicknames and role badges.
+**Reads (inside your vault)**: `.claudian/sessions/*.meta.json`, only the title, to label agents with the chat tab name when you use the Claudian chat plugin. Nothing happens if the folder does not exist. It also reads the frontmatter of `.claude/agents/*.md` in the vault (project-level custom subagents) for nicknames and role badges. When the Canopy AI Workflow Editor plugin is enabled, it reads that plugin's in-memory workflow list (asking it to scan once if it has not yet, no file access of its own) to match the rule files an agent reads against the workflows they contain.
 
 **Writes**: the plugin's own `data.json` (your settings and the short list of recently finished agents shown in the Idle row). When you press Save or Delete in the Manage custom agents window, and only then, it also creates, changes, renames or moves to the trash the `.md` file of that agent in `<vault>/.claude/agents/` or `~/.claude/agents/`. Agent names are checked (lowercase letters, numbers and hyphens), so it cannot write anywhere else.
 

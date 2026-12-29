@@ -3,6 +3,7 @@
 // อ่านอย่างเดียว: ~/.claude/projects/**/*.jsonl, <session>/subagents/agent-*.jsonl (+ .meta.json),
 // ~/.claude/sessions/<pid>.json (ชื่อ session), ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl,
 // <vault>/.claude/agents/*.md + ~/.claude/agents/*.md (หัวไฟล์ custom agent: ชื่อเล่น / บทบาท / สี)
+// + index ของ plugin Canopy AI Workflow Editor (ถ้าลงไว้, อ่านอย่างเดียว) เพื่อโชว์ workflow ที่ agent กำลังใช้
 // ไม่ต่อ network, เขียนแค่ data.json ของ plugin เอง + .claude/agents/*.md เฉพาะตอนกด Save / Delete ในหน้าต่าง Manage custom agents
 const { Plugin, PluginSettingTab, Setting, setIcon, ItemView, Menu, Notice, Modal } = require('obsidian');
 const fs = require('fs');
@@ -23,6 +24,7 @@ const DEFAULTS = {
   keepIdleLeads: 0, // session ที่ว่างแล้ว ค้างไว้ในกลุ่ม active กี่ตัว (0 = ย้ายลงกลุ่ม Idle ทันที, v0.12)
   activeMinutes: 10,
   inactiveMax: 8, // ตัวที่ทำเสร็จแล้ว (กลุ่ม Idle) โชว์จาง ๆ ท้ายห้องกี่ตัว (0 = ไม่โชว์)
+  showWorkflows: true, // v0.17.0 มี plugin Canopy AI Workflow Editor ⇒ โชว์ workflow ที่ agent กำลังใช้ เป็นการ์ดห้อยใต้ agent
   win: { x: null, y: null, w: 500, h: 600, collapsed: false },
 };
 
@@ -602,6 +604,7 @@ class Tracker {
         if (b.type === 'tool_use') {
           const act = describeTool(b.name, b.input, hide);
           a.pending.set(b.id, act);
+          this.addRef(a, b.name, b.input, ts);
           // fork subagent: บรรทัดแรก ๆ ของ transcript เป็นสำเนาคำสั่ง Agent ของตัวหลักที่สร้าง fork นี้ (run_in_background) ⇒ ไม่ใช่งานเบื้องหลังของตัวเอง
           if (b.input && b.input.run_in_background === true && !(rec.meta && rec.meta.toolUseId === b.id)) this.addBg(a, b, ts);
           if (act.raw && /\bcodex(\.exe|\.cmd)?\s+(exec|e)\b/i.test(act.raw)) a.codexAt = Date.now();
@@ -616,6 +619,7 @@ class Tracker {
       if (m.stop_reason === 'end_turn' && !sawTool) {
         a.pending.clear();
         const nbg = this.bgCount(a);
+        if (!nbg) this.clearRefs(a);
         if (a.kind === 'sub' && nbg > 0) this.setAction(a, 'waiting', { icon: 'hourglass', text: `Waiting on ${nbg} background job${nbg > 1 ? 's' : ''}` }, ts, rec);
         else if (a.kind === 'sub') this.finish(a, ts);
         else if (nbg > 0) this.setAction(a, 'waiting', { icon: 'hourglass', text: `Answered, ${nbg} background job${nbg > 1 ? 's' : ''} running` }, ts, rec);
@@ -624,6 +628,8 @@ class Tracker {
     } else if (j.type === 'user') {
       const c = m.content;
       const txt = typeof c === 'string' ? c : (Array.isArray(c) ? c.filter((b) => b && b.type === 'text').map((b) => b.text || '').join(' ') : '');
+      const cm = /<command-name>\/?([\w:.\-]+)<\/command-name>/.exec(txt);
+      if (cm) this.addRef(a, 'Command', cm[1], ts);
       if (/^\s*\[SYSTEM NOTIFICATION|<task-notification>/.test(txt)) {
         // นับงานเบื้องหลังที่จบแล้วที่ onTaskNote (จับคู่ด้วย tool-use-id) ไม่ลบเลขที่นี่
         if (a.status === 'done' && !rec.historic) { a.status = 'thinking'; a.doneAt = 0; }
@@ -632,7 +638,7 @@ class Tracker {
       }
       // กด Esc หยุดกลางคัน ⇒ ไม่ใช่งานใหม่
       if (/^\s*\[Request interrupted/.test(txt)) {
-        a.pending.clear();
+        a.pending.clear(); this.clearRefs(a);
         if (a.kind === 'sub') this.finish(a, ts, 'Stopped');
         else this.setAction(a, 'waiting', { icon: 'pause', text: 'Stopped, waiting for you' }, ts, rec);
         return;
@@ -644,9 +650,11 @@ class Tracker {
           if (a.pending.size === 0) this.setAction(a, 'thinking', { icon: 'sparkles', text: 'Reading results' }, ts, rec);
           else { const last = [...a.pending.values()].pop(); this.setAction(a, last.wait ? 'waiting' : 'working', last, ts, rec); }
         } else if (!j.isMeta && c.some((b) => b && b.type === 'text' && !/^<(command|local-command|system)/.test(b.text || ''))) {
+          this.clearRefs(a);
           this.setAction(a, 'thinking', { icon: 'sparkles', text: a.kind === 'sub' ? 'Got the task, planning' : 'New task received' }, ts, rec); if (a.kind === 'main' && !rec.historic) this.newTask(a);
         }
       } else if (typeof c === 'string' && !j.isMeta && !/^<(command|local-command|system)/.test(c)) {
+        this.clearRefs(a);
         this.setAction(a, 'thinking', { icon: 'sparkles', text: a.kind === 'sub' ? 'Got the task, planning' : 'New task received' }, ts, rec); if (a.kind === 'main' && !rec.historic) this.newTask(a);
       }
     }
@@ -696,12 +704,13 @@ class Tracker {
     if (j.type === 'turn_context') { if (p.cwd) a.cwd = p.cwd; if (p.model) a.model = p.model; }
     if (j.type === 'event_msg') {
       if (p.type === 'thread_settings_applied' && p.thread_settings && p.thread_settings.model) a.model = p.thread_settings.model;
-      else if (p.type === 'task_started') { if (a.status === 'done') { a.status = 'thinking'; a.doneAt = 0; } this.setAction(a, 'thinking', { icon: 'play', text: 'Got the task, starting' }, ts, rec); }
+      else if (p.type === 'task_started') { this.clearRefs(a); if (a.status === 'done') { a.status = 'thinking'; a.doneAt = 0; } this.setAction(a, 'thinking', { icon: 'play', text: 'Got the task, starting' }, ts, rec); }
       else if (p.type === 'task_complete') this.finish(a, ts, 'Done, handing back');
       else if (p.type === 'agent_reasoning') this.setAction(a, 'thinking', { icon: 'sparkles', text: 'Thinking' }, ts, rec);
     }
     if (j.type === 'response_item') {
       if (p.type === 'function_call' || p.type === 'custom_tool_call' || p.type === 'local_shell_call') {
+        this.addRef(a, 'codex', p.arguments != null ? p.arguments : (p.input != null ? p.input : p.action), ts);
         this.setAction(a, 'working', describeCodex(p.name || 'shell', p.arguments != null ? p.arguments : (p.input != null ? p.input : p.action), hide), ts, rec);
       } else if (/_output$/.test(p.type || '')) {
         this.setAction(a, 'thinking', { icon: 'sparkles', text: 'Reading results' }, ts, rec);
@@ -711,6 +720,67 @@ class Tracker {
         this.setAction(a, 'working', { icon: 'message-square', text: 'Writing the summary' }, ts, rec);
       }
     }
+  }
+
+  // ---------- workflow (v0.17.0): ใช้ index ของ plugin Canopy AI Workflow Editor ถ้าลงไว้ ----------
+  // agent "ใช้ workflow" = ในงาน (turn) นี้อ่านไฟล์ที่มี block canopy-workflow (Read / cat ผ่าน Bash / PowerShell / Codex)
+  // หรือเรียก slash command / skill ที่ไฟล์ command มี flow, จำแค่ข้อความ ref ไว้ แล้วจับคู่ตอนวาด (index อาจมาทีหลังตอนเปิด Obsidian)
+  addRef(a, name, input, ts) {
+    let r = '';
+    const i = input || {};
+    if (name === 'Read' || name === 'NotebookRead') r = i.file_path || i.notebook_path || '';
+    else if (name === 'Bash' || name === 'PowerShell') r = i.command || '';
+    else if (name === 'Skill') r = i.skill ? 'cmd:' + String(i.skill).replace(/^\//, '') : '';
+    else if (name === 'Command') r = 'cmd:' + String(input || '');
+    else if (name === 'codex') r = typeof input === 'string' ? input : (() => { try { return JSON.stringify(input); } catch (e) { return ''; } })();
+    if (!r) return;
+    r = String(r).replace(/\\\\/g, '/').replace(/\\/g, '/').toLowerCase();
+    if (!a.refs) a.refs = [];
+    a.refs.push({ r, ts: ts || Date.now() });
+    if (a.refs.length > 80) a.refs.shift();
+    a.refsVer = (a.refsVer || 0) + 1;
+  }
+  clearRefs(a) { if (a.refs && a.refs.length) { a.refs = []; a.refsVer = (a.refsVer || 0) + 1; } }
+  wfPlugin() { const ps = this.p.app.plugins && this.p.app.plugins.plugins; return (ps && ps['canopy-workflow-editor']) || null; }
+  wfList() {
+    if (this.s.showWorkflows === false) return null;
+    const pl = this.wfPlugin();
+    if (!pl) return null;
+    if (!pl.index) {
+      // ยังไม่ได้สแกน ⇒ ขอให้ plugin นั้นสแกน (อ่านอย่างเดียว) ไม่เกินนาทีละครั้ง
+      if (typeof pl.scan === 'function' && Date.now() - (this.wfAsk || 0) > 60000) { this.wfAsk = Date.now(); try { pl.scan().catch(() => {}); } catch (e) { /* skip */ } }
+      return null;
+    }
+    if (pl.index !== this.wfRef) {
+      this.wfRef = pl.index; this.wfVer = (this.wfVer || 0) + 1;
+      this.wfItems = (pl.index.items || []).filter((it) => it.group !== 'core').map((it) => ({
+        path: it.path, key: String(it.path).toLowerCase(), title: it.title || base(it.path),
+        cmd: it.group === 'commands' ? base(it.path).replace(/\.md$/i, '').toLowerCase() : '',
+        flows: (it.flows || []).filter((f) => f.id && !f.error).map((f) => ({ id: f.id, name: f.name || f.id })),
+      })).filter((x) => x.flows.length);
+    }
+    return this.wfItems;
+  }
+  flowsOf(a) {
+    if (a.demoFlows) return a.demoFlows;
+    if (!a.refs || !a.refs.length || a.leaving) return [];
+    const list = this.wfList(); if (!list || !list.length) return [];
+    const ck = a.refsVer + '|' + this.wfVer;
+    if (a.wfCache && a.wfCache.k === ck) return a.wfCache.v;
+    const hit = new Map();
+    for (const { r, ts } of a.refs) {
+      for (const it of list) {
+        if (r.indexOf(it.key) < 0 && !(it.cmd && r === 'cmd:' + it.cmd)) continue;
+        for (const f of it.flows) {
+          const k = it.path + '#' + f.id, prev = hit.get(k);
+          if (!prev) hit.set(k, { key: k, path: it.path, title: it.title, id: f.id, name: f.name, ts });
+          else prev.ts = Math.max(prev.ts, ts);
+        }
+      }
+    }
+    const v = [...hit.values()].sort((x, y) => y.ts - x.ts).slice(0, 4);
+    a.wfCache = { k: ck, v };
+    return v;
   }
 
   // Codex ที่ Claude สั่งรันผ่าน Bash (codex exec) ⇒ ผูกเป็น helper ของ Claude ตัวนั้น
@@ -821,6 +891,7 @@ class Tracker {
     let cur = null; for (const s of d.leadSteps) if (t >= s[0]) cur = s;
     if (cur) this.setAction(d.lead, cur[1], { icon: cur[2], text: cur[3] }, now, null);
     d.lead.lastTs = now;
+    d.lead.demoFlows = t >= 31 && t < 51 ? [{ key: 'demo#test-before-commit', path: 'rules/test-before-commit.md', title: 'test-before-commit', id: 'test-before-commit', name: 'Test before commit', ts: d.t0 + 31000 }] : null;
     for (const h of d.helpers) {
       if (t >= h.at && !d.spawned.has(h.id)) {
         d.spawned.add(h.id);
@@ -947,6 +1018,7 @@ const SZ = {
   lead: { fig: 108, maxW: 320, h: 90 },
   help: { fig: 84, minW: 186, maxW: 270, h: 72 },
   idle: { fig: 62, minW: 200, maxW: 250, h: 54 }, // v0.16.0 กลุ่ม Idle: การ์ดเล็ก เรียงเป็นตาราง
+  wf: { tile: 30, minW: 180, maxW: 250, h: 44 }, // v0.17.0 การ์ด workflow (ไอคอน + ชื่อ flow)
   gap: 6,
 };
 const figH = (sz) => Math.round(sz.fig * 0.8);
@@ -1113,7 +1185,8 @@ class Room {
     const live = all.filter((a) => !a.leaving);
     const busy = live.filter((a) => a.status === 'working' || a.status === 'thinking').length;
     const helpers = live.filter((a) => !isLead(a)).length;
-    const statText = live.length ? `${busy} working${helpers ? `, ${helpers} helper${helpers > 1 ? 's' : ''}` : ''}` : 'Idle';
+    const nwf = live.reduce((t, a) => t + tr.flowsOf(a).length, 0);
+    const statText = live.length ? `${busy} working${helpers ? `, ${helpers} helper${helpers > 1 ? 's' : ''}` : ''}${nwf ? `, ${nwf} workflow${nwf > 1 ? 's' : ''}` : ''}` : 'Idle';
     this.stats.setText(statText);
     this.el.toggleClass('is-busy', busy > 0);
     if (this.pill) {
@@ -1132,6 +1205,7 @@ class Room {
     const pos = new Map();
     const G = SZ.gap;
     let y = 2;
+    const wfAll = [];
     for (const L of leads) {
       const lw = Math.min(W, SZ.lead.maxW);
       pos.set(L.id, { x: Math.round((W - lw) / 2), y, w: lw, lead: true });
@@ -1146,6 +1220,21 @@ class Room {
           row.forEach((k, i) => pos.set(k.id, { x: x0 + i * (hw + G), y, w: hw, lead: false }));
           y += SZ.help.h + G;
         }
+      }
+      // workflow ที่ตัวหลัก / ผู้ช่วยกำลังใช้ ⇒ การ์ดไอคอน workflow แถวล่างสุดของทีม มีเส้นโยงหาเจ้าของ (v0.17.0)
+      const wfs = [];
+      for (const o of [L, ...kids]) { if (o.leaving) continue; for (const f of tr.flowsOf(o)) wfs.push({ key: 'w:' + o.id + '|' + f.key, o, f }); }
+      if (wfs.length) {
+        const cols = Math.max(1, Math.min(wfs.length, Math.floor((W + G) / (SZ.wf.minW + G))));
+        const ww = Math.min(SZ.wf.maxW, Math.floor((W - (cols - 1) * G) / cols));
+        y += 4;
+        for (let r = 0; r * cols < wfs.length; r++) {
+          const row = wfs.slice(r * cols, r * cols + cols);
+          const x0 = Math.round((W - (row.length * ww + (row.length - 1) * G)) / 2);
+          row.forEach((w, i) => pos.set(w.key, { x: x0 + i * (ww + G), y, w: ww, lead: false, wf: true }));
+          y += SZ.wf.h + G;
+        }
+        wfAll.push(...wfs);
       }
       y += 8;
     }
@@ -1217,14 +1306,27 @@ class Room {
       n.el.style.transform = `translate(${p.x}px, ${p.y}px)`; n.el.style.opacity = '1';
       this.updateInactive(n, h, now);
     }
+    for (const w of wfAll) {
+      const p = pos.get(w.key); if (!p) continue;
+      seen.add(w.key);
+      let n = this.nodes.get(w.key);
+      if (!n) {
+        n = this.makeWfNode(); this.nodes.set(w.key, n);
+        n.el.style.transform = `translate(${p.x}px, ${p.y - 8}px)`; n.el.style.opacity = '0';
+        n.el.getBoundingClientRect();
+      }
+      if (n.w !== p.w) { n.el.style.width = p.w + 'px'; n.w = p.w; }
+      n.el.style.transform = `translate(${p.x}px, ${p.y}px)`; n.el.style.opacity = '1';
+      this.updateWfNode(n, w, now);
+    }
     for (const [id, n] of this.nodes) {
       if (seen.has(id)) continue;
       this.nodes.delete(id);
       // ตัว inactive ที่กลับมาทำงาน ⇒ จางหายจากกลุ่มล่าง (ตัวใหม่โผล่ในกลุ่ม active ด้านบน)
-      if (n.el.hasClass('is-inactive')) { n.el.style.opacity = '0'; setTimeout(() => n.el.remove(), 500); } else n.el.remove();
+      if (n.el.hasClass('is-inactive') || n.el.hasClass('ar-wf')) { n.el.style.opacity = '0'; setTimeout(() => n.el.remove(), 500); } else n.el.remove();
     }
 
-    this.renderWires(visible, pos);
+    this.renderWires(visible, pos, wfAll);
     this.renderFeed(tr, now);
   }
 
@@ -1325,6 +1427,46 @@ class Room {
     n.sub.setAttr('title', `Idle, last active ${hms(h.lastTs)}\nSession: ${sess || '(untitled)'}\nLast: ${h.text || ''}`);
   }
 
+  // ---------- การ์ด workflow ----------
+  makeWfNode() {
+    const el = this.room.createDiv({ cls: 'ar-agent ar-wf' });
+    el.style.height = SZ.wf.h + 'px';
+    const tile = el.createDiv({ cls: 'ar-wf-tile' });
+    tile.style.width = tile.style.height = SZ.wf.tile + 'px';
+    setIcon(tile, 'workflow');
+    const label = el.createDiv({ cls: 'ar-label' });
+    const nameRow = label.createDiv({ cls: 'ar-name' });
+    const nm = nameRow.createSpan({ cls: 'ar-nm' });
+    nameRow.createSpan({ cls: 'ar-wf-chip', text: 'Workflow' });
+    const sub = label.createDiv({ cls: 'ar-sub' });
+    const n = { el, nm, sub, w: 0, path: '', id: '' };
+    el.addEventListener('click', () => this.openWorkflow(n.path, n.id));
+    return n;
+  }
+  updateWfNode(n, w, now) {
+    const o = w.o, f = w.f, tr = this.p.tracker;
+    n.el.style.setProperty('--c', modelStyle(o.model, o.kind === 'demo-codex' ? 'codex' : o.kind).accent);
+    n.el.toggleClass('is-live', o.status === 'working' || o.status === 'thinking');
+    n.path = f.path; n.id = f.id;
+    n.nm.setText(f.name);
+    const who = o.parent ? tr.whoOf(o) : '';
+    n.sub.setText(`${who ? 'via ' + who + ' · ' : ''}${f.title} · ${elapsed(now - f.ts)}`);
+    n.el.setAttr('title', `Workflow: ${f.name} (${f.id})\nFile: ${f.path}\nUsed by: ${who || tr.whoOf(o)}\nClick to open in Canopy AI Workflow Editor`);
+  }
+  openWorkflow(p, id) {
+    if (!p || p.startsWith('rules/test-before-commit')) return; // การ์ด demo ไม่มีไฟล์จริง
+    const pl = this.p.tracker.wfPlugin();
+    try { if (pl && typeof pl.activate === 'function') { pl.activate(p, id); return; } } catch (e) { console.warn('[Canopy] open workflow', e); }
+    this.p.app.workspace.openLinkText(p, '', true);
+  }
+  wfPath(from, to) {
+    const fz = from.lead ? SZ.lead : SZ.help;
+    const x1 = from.x + fz.fig / 2, y1 = from.y + figH(fz) * 0.93;
+    const x2 = to.x + 6 + SZ.wf.tile / 2, y2 = to.y + (SZ.wf.h - SZ.wf.tile) / 2;
+    const my = (y1 + y2) / 2;
+    return `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
+  }
+
   wirePath(from, to) {
     const x1 = from.x + SZ.lead.fig / 2, y1 = from.y + figH(SZ.lead) * 0.93;
     const x2 = to.x + SZ.help.fig / 2, y2 = to.y + figH(SZ.help) * 0.2;
@@ -1332,8 +1474,18 @@ class Room {
     return `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
   }
 
-  renderWires(visible, pos) {
+  renderWires(visible, pos, wfAll) {
     const keep = new Set();
+    for (const w of wfAll || []) {
+      const from = pos.get(w.o.id), to = pos.get(w.key);
+      if (!from || !to) continue;
+      keep.add(w.key);
+      let el = this.wires.get(w.key);
+      if (!el) { el = this.svgWires.createSvg('path', { cls: 'ar-wire is-wf' }); this.wires.set(w.key, el); }
+      el.setAttr('d', this.wfPath(from, to));
+      el.style.setProperty('--c', modelStyle(w.o.model, w.o.kind === 'demo-codex' ? 'codex' : w.o.kind).accent);
+      el.toggleClass('is-live', w.o.status === 'working' || w.o.status === 'thinking');
+    }
     for (const a of visible) {
       if (!a.parent || !pos.has(a.parent) || !pos.has(a.id) || a.leaving) continue;
       keep.add(a.id);
@@ -1817,6 +1969,7 @@ class AgentRoomSettings extends PluginSettingTab {
     new Setting(containerEl).setName('Reveal on new task').setDesc('When you send a new message, switch to the Canopy Agent Team tab (keyboard focus stays where it is).').addToggle((t) => t.setValue(s.autoReveal !== false).onChange(async (v) => { s.autoReveal = v; await this.plugin.saveSettings(); }));
     new Setting(containerEl).setName('Idle sessions kept at the top').setDesc('Finished sessions that stay in the active group at the top, most recent first (0 = move them to the Idle group right away).').addSlider((sl) => sl.setLimits(0, 5, 1).setValue(s.keepIdleLeads == null ? 0 : s.keepIdleLeads).setDynamicTooltip().onChange(async (v) => { s.keepIdleLeads = v; await this.plugin.saveSettings(); }));
     new Setting(containerEl).setName('Idle agents to show').setDesc('Finished sessions and helpers sit in the Idle group at the bottom of the room, faded, most recent first. They move back up when they start working again (0 = hide).').addSlider((sl) => sl.setLimits(0, 20, 1).setValue(s.inactiveMax == null ? 8 : s.inactiveMax).setDynamicTooltip().onChange(async (v) => { s.inactiveMax = v; this.plugin.tracker.trimInactive(); this.plugin.tracker.saveInactive(); await this.plugin.saveSettings(); if (this.plugin.room.isOpen) this.plugin.room.render(true); }));
+    new Setting(containerEl).setName('Show workflows').setDesc('Needs the Canopy AI Workflow Editor plugin. When an agent reads a rule file that holds a canopy-workflow block (or runs a slash command that has one), the workflow shows as a card under that agent. Click a card to open it in the editor.').addToggle((t) => t.setValue(s.showWorkflows !== false).onChange(async (v) => { s.showWorkflows = v; await this.plugin.saveSettings(); if (this.plugin.room.isOpen) this.plugin.room.render(true); }));
     new Setting(containerEl).setName('Show activity feed').setDesc('The 4-line strip under the room showing who just did what (also in the layout menu).').addToggle((t) => t.setValue(s.showFeed !== false).onChange(async (v) => { await this.plugin.setShowFeed(v); }));
     new Setting(containerEl).setName('Hide commands in balloons').setDesc('Useful for screenshots: Bash commands show only "Running a command".').addToggle((t) => t.setValue(s.hideCommands).onChange(async (v) => { s.hideCommands = v; await this.plugin.saveSettings(); }));
     new Setting(containerEl).setName('Session idle timeout (minutes)').addSlider((sl) => sl.setLimits(2, 60, 1).setValue(s.activeMinutes).setDynamicTooltip().onChange(async (v) => { s.activeMinutes = v; await this.plugin.saveSettings(); }));
