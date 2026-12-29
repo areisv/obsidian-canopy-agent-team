@@ -337,7 +337,6 @@
 @keyframes ar-wf-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 0%, transparent); } 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 14%, transparent); } }
 .ar-agent.ar-wf .ar-label { flex: 1; min-width: 0; padding-left: 0; }
 .ar-agent.ar-wf .ar-name { font-size: 11.5px; gap: 5px; }
-.ar-wf-chip { flex: none; font-size: 9px; font-weight: 650; letter-spacing: .3px; text-transform: uppercase; padding: 0 5px; border-radius: 5px; color: #8a90a0; background: #F2F3F6; }
 .ar-agent.ar-wf .ar-sub { margin-top: 1px; font-size: 10px; }
 .ar-wire.is-wf { stroke-dasharray: 1 4; }
 .ar-wire.is-wf.is-live { stroke-dasharray: 1 4; }

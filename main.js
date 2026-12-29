@@ -1437,7 +1437,6 @@ class Room {
     const label = el.createDiv({ cls: 'ar-label' });
     const nameRow = label.createDiv({ cls: 'ar-name' });
     const nm = nameRow.createSpan({ cls: 'ar-nm' });
-    nameRow.createSpan({ cls: 'ar-wf-chip', text: 'Workflow' });
     const sub = label.createDiv({ cls: 'ar-sub' });
     const n = { el, nm, sub, w: 0, path: '', id: '' };
     el.addEventListener('click', () => this.openWorkflow(n.path, n.id));
