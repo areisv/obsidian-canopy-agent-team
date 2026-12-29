@@ -268,6 +268,17 @@
 .ar-agent.is-inactive .ar-bubble { color: #6b7080; }
 .ar-agent.is-inactive .ar-bicon { color: #9aa0ae; }
 .ar-agent.is-inactive .ar-steam { opacity: 0; }
+/* v0.16.0 กลุ่ม Idle การ์ดเล็ก (SZ.idle) เรียงเป็นตาราง: ตัวหนังสือเล็กลง, บอลลูนบรรทัดเดียว */
+.ar-agent.is-small { gap: 0; }
+.ar-agent.is-small .ar-side { gap: 2px; }
+.ar-agent.is-small .ar-bubble { margin-left: 4px; gap: 4px; padding: 2px 7px 2px 5px; border-radius: 8px; font-size: 10.5px; }
+.ar-agent.is-small .ar-bubble::after { width: 7px; height: 7px; margin-top: -3.5px; left: -4px; }
+.ar-agent.is-small .ar-bicon svg { width: 11px; height: 11px; }
+.ar-agent.is-small .ar-btext { -webkit-line-clamp: 1; }
+.ar-agent.is-small .ar-label { padding-left: 3px; }
+.ar-agent.is-small .ar-name { font-size: 11px; gap: 4px; }
+.ar-agent.is-small .ar-chip { font-size: 9px; padding: 0 5px; }
+.ar-agent.is-small .ar-sub { margin-top: 0; font-size: 9.5px; }
 
 /* ชื่อยาวขึ้น (Canopy Agent Team) ⇒ ช่องแคบให้ตัดเป็น ... แทนการขึ้นบรรทัดใหม่ */
 .ar-title { min-width: 0; }

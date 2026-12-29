@@ -946,6 +946,7 @@ function personSVG(a, lead) {
 const SZ = {
   lead: { fig: 108, maxW: 320, h: 90 },
   help: { fig: 84, minW: 186, maxW: 270, h: 72 },
+  idle: { fig: 62, minW: 200, maxW: 250, h: 54 }, // v0.16.0 กลุ่ม Idle: การ์ดเล็ก เรียงเป็นตาราง
   gap: 6,
 };
 const figH = (sz) => Math.round(sz.fig * 0.8);
@@ -1155,12 +1156,16 @@ class Room {
       this.sep.addClass('is-visible');
       this.sepText.setText(`Idle · ${hist.length}`);
       y = sepY + 26;
-      // ขนาด + ระยะห่างเท่าการ์ดหัวหน้าในกลุ่ม active (คอลัมน์เดียว กึ่งกลาง)
-      const lw = Math.min(W, SZ.lead.maxW);
-      for (const h of hist) {
-        pos.set('i:' + h.id, { x: Math.round((W - lw) / 2), y, w: lw, lead: true });
-        y += SZ.lead.h + G + 8;
-      }
+      // v0.16.0: การ์ดเล็ก (SZ.idle) เรียงเป็นตารางหลายคอลัมน์ ⇒ เห็นตัวที่ทำเสร็จแล้วทีละหลายตัว
+      // แถวสุดท้ายที่ไม่เต็มชิดซ้ายตามตาราง จะได้ดูเป็นตารางเดียวกัน
+      const cols = Math.max(1, Math.min(hist.length, Math.floor((W + G) / (SZ.idle.minW + G))));
+      const iw = Math.min(SZ.idle.maxW, Math.floor((W - (cols - 1) * G) / cols));
+      const x0 = Math.round((W - (cols * iw + (cols - 1) * G)) / 2);
+      hist.forEach((h, i) => {
+        const c = i % cols, r = Math.floor(i / cols);
+        pos.set('i:' + h.id, { x: x0 + c * (iw + G), y: y + r * (SZ.idle.h + G), w: iw, lead: false });
+      });
+      y += Math.ceil(hist.length / cols) * (SZ.idle.h + G) + 4;
     } else this.sep.removeClass('is-visible');
     this.room.style.height = Math.max(y, hist.length ? 0 : 120) + 'px';
 
@@ -1203,7 +1208,7 @@ class Room {
       let n = this.nodes.get(key);
       if (n && n.lead !== p.lead) { n.el.remove(); n = null; }
       if (!n) {
-        n = this.makeNode(h, p.lead); n.el.addClass('is-inactive');
+        n = this.makeNode(h, p.lead, SZ.idle); n.el.addClass('is-inactive'); n.el.addClass('is-small');
         this.nodes.set(key, n);
         n.el.style.transform = `translate(${p.x}px, ${p.y + 8}px)`; n.el.style.opacity = '0';
         n.el.getBoundingClientRect();
@@ -1223,9 +1228,9 @@ class Room {
     this.renderFeed(tr, now);
   }
 
-  makeNode(a, lead) {
+  makeNode(a, lead, size) {
     const el = this.room.createDiv({ cls: 'ar-agent' + (lead ? ' is-lead' : '') });
-    const sz = lead ? SZ.lead : SZ.help;
+    const sz = size || (lead ? SZ.lead : SZ.help);
     el.style.height = sz.h + 'px';
     const fig = el.createDiv({ cls: 'ar-fig' });
     fig.style.width = sz.fig + 'px';
