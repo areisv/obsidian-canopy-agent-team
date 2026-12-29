@@ -1480,7 +1480,7 @@ class Room {
       if (!from || !to) continue;
       keep.add(w.key);
       let el = this.wires.get(w.key);
-      if (!el) { el = this.svgWires.createSvg('path', { cls: 'ar-wire is-wf' }); this.wires.set(w.key, el); }
+      if (!el) { el = this.svgWires.createSvg('path', { cls: ['ar-wire', 'is-wf'] }); this.wires.set(w.key, el); }
       el.setAttr('d', this.wfPath(from, to));
       el.style.setProperty('--c', modelStyle(w.o.model, w.o.kind === 'demo-codex' ? 'codex' : w.o.kind).accent);
       el.toggleClass('is-live', w.o.status === 'working' || w.o.status === 'thinking');
